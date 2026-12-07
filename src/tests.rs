@@ -194,7 +194,7 @@ fn a_document_shows_its_header_then_its_paragraphs_in_their_blocks() {
 fn list_items_are_a_level_of_their_own_with_their_markers() {
     let (_dir, mut w) = in_document();
     right(&mut w, "Steps");
-    assert_eq!(w.current_path().rsplit('/').next(), Some("@2"));
+    assert_eq!(w.current_path().rsplit(['/', '\\']).next(), Some("@2"));
     assert_eq!(shown(&mut w), ["header", "1. Open it", "2. Read it"]);
     assert_eq!(rows(&mut w)[1], "<p>1. <input><src=10>Open it</input></p>");
     right(&mut w, "header");

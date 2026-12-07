@@ -578,7 +578,12 @@ pub fn resolve(base: &Path, src: &str) -> PathBuf {
     if path.is_absolute() {
         path.to_owned()
     } else {
-        base.join(path)
+        // A document keeps `/` between folders, as HTML does. Joined one folder
+        // at a time, so the path has the computer's own separator (`\` on
+        // Windows) all the way along.
+        src.split(['/', '\\'])
+            .filter(|part| !part.is_empty())
+            .fold(base.to_owned(), |path, part| path.join(part))
     }
 }
 
