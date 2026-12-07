@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SDK_TAG: v0.9.19
+  SDK_TAG: v0.9.20
 
 jobs:
   check:

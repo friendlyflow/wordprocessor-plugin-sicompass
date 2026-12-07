@@ -1030,7 +1030,9 @@ dependencies = [
 
 [[package]]
 name = "sicompass-sdk"
-version = "0.9.19"
+version = "0.9.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "022771bc31bbd97f884f279093910d3c47bbd6760c328f5bc49192a38547bb95"
 dependencies = [
  "async-trait",
  "fontdb",
