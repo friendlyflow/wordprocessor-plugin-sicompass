@@ -575,7 +575,9 @@ fn picture(
 /// folder.
 pub fn resolve(base: &Path, src: &str) -> PathBuf {
     let path = Path::new(src);
-    if path.is_absolute() {
+    // `has_root` too: on Windows `/abs/a.png` has no drive, so it is not
+    // absolute, but it is not in the document's folder either.
+    if path.is_absolute() || path.has_root() || src.starts_with('/') {
         path.to_owned()
     } else {
         // A document keeps `/` between folders, as HTML does. Joined one folder
