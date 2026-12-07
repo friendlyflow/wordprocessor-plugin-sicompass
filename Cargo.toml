@@ -1,0 +1,64 @@
+# Its own workspace root: a plugin, a program of its own that sicompass starts.
+[workspace]
+
+[package]
+name = "wordprocessor-plugin"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "A word processor for sicompass: .ff documents as paragraphs, an A4 page on d, PDF and HTML export, Word and OpenOffice import, as a plugin"
+repository = "https://github.com/friendlyflow/wordprocessor-plugin-sicompass"
+# A plugin ships as a signed release the sicompass Store installs, never on crates.io.
+publish = false
+
+# The program sicompass starts (src/main.rs). The word processor is the library,
+# which the unit tests use.
+[[bin]]
+name = "wordprocessor-plugin"
+path = "src/main.rs"
+
+[dependencies]
+# The plugin kit (`plugin`), the FFON model and `.ff` files (`ff`), and the
+# computer's fonts by family name (`system-fonts`), measured the way the app
+# draws them on the page.
+sicompass-sdk = { version = "0.9.19", default-features = false, features = ["plugin", "system-fonts"] }
+# Folders and files in the order people count, case ignored.
+natord = "1"
+# An undo of an insert or a delete carries the subtree as `.ff` bytes.
+base64 = "0.22"
+# Reading .docx and .odt files (zip archives of XML). Pure Rust.
+zip = { version = "9", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
+# Pictures: their size for the page, and their pixels for the canvas and the PDF.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# PDF export: the page's own layout, its fonts subset and embedded.
+pdf-writer = "0.15"
+subsetter = "0.2"
+ttf-parser = "0.25"
+miniz_oxide = "0.9"
+
+# Whether the user may write to a folder or file, asked before anything is
+# typed there, as the text editor asks.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+# One small executable per platform, downloaded by the Store.
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+
+# The debug build the app starts in development decodes pictures and subsets
+# fonts. Unoptimised, both are slow enough to hold the app up.
+[profile.dev.package."*"]
+opt-level = 2
+
+# Working on the SDK and this plugin together: comment it out again before
+# committing. With it live, a green build proves nothing about what the
+# published crates resolve to. On while the SDK's protocol 1.8 is unpublished.
+[patch.crates-io]
+sicompass-sdk = { path = "../sicompass-plugin-sdk" }
