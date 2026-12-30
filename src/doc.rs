@@ -46,6 +46,14 @@ pub const KEY_HEADING_FONT: &str = "heading-font";
 pub const KEY_FONT_SIZE: &str = "font-size";
 pub const KEY_LINE_HEIGHT: &str = "line-height";
 
+/// Settings that a header has only when a document needs them, like the look of a
+/// style ([`styles::Look`], under the style's id).
+pub const KEY_MARGIN_TOP: &str = "margin-top";
+pub const KEY_MARGIN_BOTTOM: &str = "margin-bottom";
+/// Where the page's number is, when it is on its own: `bottom center`, and
+/// `not-first` for a first page without one.
+pub const KEY_PAGE_NUMBER: &str = "page-number";
+
 /// The text settings, which the header shows as inputs, in order.
 pub const TEXT_KEYS: &[&str] = &[
     KEY_MARGIN,
@@ -198,6 +206,35 @@ impl Settings {
         if self.landscape { (h, w) } else { (w, h) }
     }
 
+    /// How this document sets the paragraph style `id` (or [`styles::LIST_LOOK`]).
+    pub fn look(&self, id: &str) -> styles::Look {
+        styles::Look::parse(&self.get(id))
+    }
+
+    /// `style` as this document has it.
+    pub fn resolve(&self, style: &styles::BlockStyle) -> styles::Resolved {
+        style.with(self.look(style.id), self.font_size_pt)
+    }
+
+    /// The margins above and below the text, in millimetres: their own, or the one
+    /// for every side.
+    pub fn margins_mm(&self) -> (f32, f32) {
+        let of = |key: &str| {
+            number(&self.get(key))
+                .filter(|m| (0.0..=150.0).contains(m))
+                .unwrap_or(self.margin_mm)
+        };
+        (of(KEY_MARGIN_TOP), of(KEY_MARGIN_BOTTOM))
+    }
+
+    /// Set `key`, one that a header has only when a document needs it.
+    pub fn set_other(&mut self, key: &str, value: String) {
+        match self.other.iter_mut().find(|(k, _)| k == key) {
+            Some(slot) => slot.1 = value,
+            None => self.other.push((key.to_owned(), value)),
+        }
+    }
+
     /// The headings' family: their own, or the body's.
     pub fn heading_family(&self) -> &str {
         if self.heading_font.trim().is_empty() {
@@ -332,7 +369,7 @@ impl Block {
         for other in styles::BLOCK_STYLES.iter().filter_map(|s| s.class) {
             self.remove_class(other);
         }
-        if !self.is_picture() {
+        if !self.is_picture() && !self.is_container() {
             self.tag = style.tag.to_owned();
         }
         if let Some(class) = style.class {
@@ -354,6 +391,40 @@ impl Block {
     /// A picture paragraph: a `div` with class `picture`.
     pub fn is_picture(&self) -> bool {
         self.tag == "div" && self.has_class("picture")
+    }
+
+    fn is_div(&self, class: &str) -> bool {
+        self.tag == "div" && self.has_class(class)
+    }
+
+    /// A row of a table: its children are cells.
+    pub fn is_row(&self) -> bool {
+        self.is_div(styles::ROW)
+    }
+
+    /// A cell that holds blocks of its own.
+    pub fn is_cell(&self) -> bool {
+        self.is_div(styles::CELL)
+    }
+
+    /// What is at the top or the bottom of the pages.
+    pub fn is_running(&self) -> bool {
+        self.is_div(styles::PAGE_HEADER) || self.is_div(styles::PAGE_FOOTER)
+    }
+
+    /// A block that has no text of its own, only blocks in it: its children are not
+    /// a list.
+    pub fn is_container(&self) -> bool {
+        self.is_row() || self.is_cell() || self.is_running()
+    }
+
+    /// A container with these classes.
+    pub fn container(classes: Vec<String>) -> Block {
+        Block {
+            tag: "div".to_owned(),
+            classes,
+            inline: String::new(),
+        }
     }
 
     /// The first picture in the block, as `(src, alt)`.
@@ -433,36 +504,60 @@ pub struct Flow {
 }
 
 /// The document's paragraphs, header left out, items after the paragraph they
-/// belong to.
+/// belong to. A table row is one entry, its cells not in it, and what is at the top
+/// and bottom of the pages is left out.
 pub fn flow(root: &Node) -> Vec<Flow> {
+    flow_of(
+        root,
+        &[],
+        usize::from(has_header(root))..root.children.len(),
+    )
+}
+
+/// [`flow`] of some of the children of `node`, the container at path `at`.
+pub fn flow_of(node: &Node, at: &[usize], which: std::ops::Range<usize>) -> Vec<Flow> {
     let mut out = Vec::new();
-    let skip = usize::from(has_header(root));
-    for (i, child) in root.children.iter().enumerate().skip(skip) {
-        walk(child, vec![i], 0, None, &mut out);
+    for i in which {
+        let mut path = at.to_vec();
+        path.push(i);
+        walk(&node.children[i], path, 0, None, &mut out);
     }
     out
 }
 
+/// The node at `path`.
+pub fn node_at<'a>(root: &'a Node, path: &[usize]) -> Option<&'a Node> {
+    path.iter().try_fold(root, |n, &i| n.children.get(i))
+}
+
 fn walk(node: &Node, path: Vec<usize>, depth: usize, marker: Option<String>, out: &mut Vec<Flow>) {
     let block = Block::parse(&node.content);
+    if block.is_running() {
+        return;
+    }
+    let (row, container) = (block.is_row(), block.is_container());
     let kind = styles::list_kind(&block.classes);
-    let children: Vec<&Node> = node.children.iter().collect();
-    out.push(Flow {
-        path: path.clone(),
-        block,
-        depth,
-        marker,
-    });
-    for (n, child) in children.into_iter().enumerate() {
+    let start = styles::start(&block.classes) - 1;
+    if row || !container {
+        out.push(Flow {
+            path: path.clone(),
+            block,
+            depth,
+            marker,
+        });
+    }
+    if row {
+        return;
+    }
+    for (n, child) in node.children.iter().enumerate() {
         let mut child_path = path.clone();
         child_path.push(n);
-        walk(
-            child,
-            child_path,
-            depth + 1,
-            Some(styles::marker(kind, depth, n)),
-            out,
-        );
+        let (depth, marker) = if container {
+            (depth, None)
+        } else {
+            (depth + 1, Some(styles::marker(kind, depth, start + n)))
+        };
+        walk(child, child_path, depth, marker, out);
     }
 }
 

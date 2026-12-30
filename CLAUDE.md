@@ -47,6 +47,17 @@ described in `../sicompass/docs/plugin-platform.md` and
   relative to the document in the file and absolute in the rows (the app
   resolves a relative one against its own folder): `rewrite_pictures` with
   `absolute` going out, `relative` coming back in `commit_edit`.
+- **Containers** (`Block::is_container`): a table's `row`, a `cell` with several
+  blocks, `page-header` and `page-footer`. Their children are blocks, not list
+  items, so `doc::walk` gives a row one entry in the flow and `file_rows` gives
+  their children no marker. A cell of one paragraph is that paragraph, with the
+  cell's classes on it. A container's row (`src/rows.rs`) has no `<input>`: it shows
+  what is in it, with `<id>N</id>` for the app to tell two rows that read the same
+  apart, and `<src=N>` for the commands (`rows::number_of` finds it anywhere in the
+  row). It must hold no link and at most one picture, or Right goes through those
+  instead of into the row. A space goes between two cells, which is not drawn but
+  keeps their words apart in speech. `styles::level_sheet` makes the CSS for the
+  classes with a value (`cols-30-70`, `fill-e0e0e0`) that a level has.
 - **Row numbers.** At the top, row 0 is the header node itself (shown as the
   `header` Obj) and paragraph `p` is row `p`. Below, row 0 is a header row and
   item `p` is row `p + 1` (`rows_of`, `paragraph_of_rows`). The `<style>` row
@@ -86,11 +97,44 @@ described in `../sicompass/docs/plugin-platform.md` and
   pdf-writer and subsetter) both draw that layout. A missing family is the
   app's DejaVu Sans Mono, bundled in `fonts/` for measuring and embedding.
   Tests lay out with `FontSet::app_only()` so they do not depend on what is
-  installed.
+  installed. A font of a known kind that is missing gets a stand-in of that kind
+  (`fonts::kind_of`).
+- **What a page has besides its text** is laid out per page, after the text: the
+  header and footer nodes (`layout::Running`), or the header's `page-number`. A
+  picture there with an `at-x-y-w` class stands on the paper itself, in
+  millimetres, and takes no room. A row is laid out in strips, one a cell, and cut
+  between lines where the page ends (`Strip::place`).
+- **How a style looks in one document** is a setting named after the style's id
+  (`styles::Look`, `Settings::resolve`), so the header shows and edits it.
 - **Office files are read-only** (`src/import/`, zip and quick-xml). Their
   pictures go to a folder of the plugin's own under the temp folder while
   open, removed at `cleanup`. Save as .ff and save as HTML read the file again
   with the pictures written to `<name>-pictures` beside it.
+  Both readers make `Para`s and share what comes after: `import/floats.rs` gives
+  boxes and floating pictures a place in the one column of blocks (side by side is a
+  row, and the empty paragraphs that made room for them go), `import/looks.rs` lets
+  the paragraphs vote on the document's font, size and spacing and on how each style
+  looks, and `table_of` makes rows. Every file of the user's must keep all its text:
+  compare letters, not only pages, after a change here.
+- **A file that cannot be opened** is a `Document::failed`: read-only, its one
+  row saying why. The app goes into a file's row whatever the plugin answers, so
+  an error alone leaves it showing the folder again. For the same reason
+  `canvas_spec` always answers one: with no page, its first frame leaves.
+- **A PDF is read-only too** (`src/import/pdf.rs`, pdf-extract). It gives
+  letters with their place and size, and the reader makes lines, paragraphs,
+  headings and lists of them. `import/pdf/arrange.rs` puts the lines of a page in
+  reading order first: boxes under headings side by side, and table rows, whose
+  lines are `alone` (a paragraph already). Its rules go by place and size only,
+  never by words. A page with no text is drawn with hayro and shown
+  as a picture. Pages are done several at a time (`at_once`), as the app waits.
+  pdf-extract panics on PDFs it does not expect, so each page is read and drawn
+  under `catch_unwind`, which needs `panic = "unwind"` (the
+  default) in the release profile. `d` shows the pages as hayro draws them
+  (`import/pdf/pages.rs`), not our layout. The app takes a canvas's pictures only
+  as it opens, and in one message of at most 64 MiB (`page::PICTURE_BYTES`, over it the app
+  ends the plugin), so only the pages near the one opened on are drawn,
+  and the others are their text in place. Save as PDF is refused on a PDF, as it would
+  write over the original.
 
 ## Environment (Nix)
 
@@ -112,7 +156,8 @@ system-wide.
 ## Generated files that are committed
 
 - `tests/fixtures/sample.{docx,odt}`: made by pandoc from `in.md` (with
-  `square.png`). Regenerate them only when `in.md` changes.
+  `square.png`). Regenerate them only when `in.md` changes. `sample.pdf` is
+  `soffice --headless --convert-to pdf sample.docx`.
 - `THIRD-PARTY-LICENSES.html`: `cargo about generate about.hbs -o
   THIRD-PARTY-LICENSES.html` (cargo-about 0.9.2, the version the `licenses.yml`
   workflow pins). Regenerate and commit it with any dependency change. The

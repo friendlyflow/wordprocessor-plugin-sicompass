@@ -90,6 +90,11 @@ fn tree(w: &WordProcessor) -> Node {
     ff::decode(&std::fs::read(path).unwrap()).unwrap()
 }
 
+/// The open document's tree, as it is in memory.
+fn tree_of(w: &WordProcessor) -> Node {
+    w.file.as_ref().expect("a document").doc.root.clone()
+}
+
 /// A document `a.ff`: the header, a title, a numbered list of two items, and a
 /// paragraph. In pre-order: header 0 and its 7 settings 1 to 7, the title 8,
 /// Steps 9, its items 10 and 11, Last 12.
@@ -741,6 +746,183 @@ fn save_as_pdf_and_html_write_beside_the_document() {
     assert!(dir.path().join("a.pdf").exists());
 }
 
+/// A PDF opens like a Word file: with Right, read-only, a paragraph per row.
+#[test]
+fn a_pdf_is_listed_and_read() {
+    let (dir, mut w) = in_document();
+    w.handle_command(CMD_SAVE_PDF, "", 0).unwrap();
+    w.pop_path();
+    assert_eq!(shown(&mut w), ["sub", "a.ff", "a.pdf"]);
+    right(&mut w, "a.pdf");
+    assert_eq!(
+        shown(&mut w),
+        ["header", "Notes", "Steps", "Last"],
+        "{:?}",
+        w.poll().error
+    );
+    assert!(w.file.as_ref().unwrap().read_only);
+    let old = old_of(&mut w, "Last");
+    assert!(!w.commit_edit(&old, "Changed"));
+    assert!(w.poll().error.unwrap().contains("read-only"));
+
+    // Its text is never written over it.
+    let before = std::fs::read(dir.path().join("a.pdf")).unwrap();
+    w.handle_command(CMD_SAVE_PDF, "", 0).unwrap();
+    assert!(w.poll().error.unwrap().contains("a.pdf is there already"));
+    assert_eq!(std::fs::read(dir.path().join("a.pdf")).unwrap(), before);
+
+    // A copy to edit.
+    std::fs::rename(dir.path().join("a.pdf"), dir.path().join("b.pdf")).unwrap();
+    w.pop_path();
+    let r = row(&mut w, "b.pdf");
+    w.handle_command(CMD_SAVE_FF, &r, 0).unwrap();
+    let copy = ff::decode(&std::fs::read(dir.path().join("b.ff")).unwrap()).unwrap();
+    assert_eq!(copy.children[1].content, r#"<p class="title">Notes</p>"#);
+}
+
+#[test]
+fn a_broken_pdf_says_so() {
+    let (dir, mut w) = setup();
+    std::fs::write(dir.path().join("x.pdf"), b"not a pdf").unwrap();
+    // Right goes into it, where the only row says why.
+    right(&mut w, "x.pdf");
+    let said = shown(&mut w);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("x.pdf could not be opened"), "{said:?}");
+    // Nothing is made of that text.
+    w.handle_command(CMD_SAVE_HTML, "", 0).unwrap();
+    w.handle_command(CMD_SAVE_FF, "", 0).unwrap();
+    assert!(w.poll().error.unwrap().contains("could not be opened"));
+    assert!(!dir.path().join("x.html").exists() && !dir.path().join("x.ff").exists());
+    // And Left comes out again.
+    w.pop_path();
+    assert_eq!(shown(&mut w), ["sub", "a.ff", "x.pdf"]);
+}
+
+/// `d` on a folder has no page. The canvas is there all the same and leaves at
+/// once: with none, the app shows that it is too old, and Escape does nothing.
+#[test]
+fn d_with_no_page_goes_straight_back() {
+    let (_dir, mut w) = setup();
+    w.set_dashboard_entry(&[0]);
+    w.enter_dashboard();
+    assert_eq!(
+        w.poll().announcement.as_deref(),
+        Some("stand on a document first")
+    );
+    assert!(w.canvas_spec().is_some());
+    assert!(w.canvas_frame(canvas_input(vec![])).leave);
+}
+
+/// A scan: pages with a picture and no text, shown as pictures of the pages.
+#[test]
+fn a_scanned_pdf_shows_its_pages() {
+    let (dir, mut w) = setup();
+    let root = Node::branch(
+        "",
+        vec![
+            Settings::default().to_header(),
+            Node::new(Block::picture_of("cat.png", "").to_content()),
+        ],
+    );
+    let mut fonts = FontSet::app_only();
+    let layout = layout::lay_out(&root, dir.path(), &mut fonts, &layout::picture_size);
+    let bytes = pdf::write(&layout, &mut fonts, "scan").unwrap();
+    std::fs::write(dir.path().join("scan.pdf"), bytes).unwrap();
+    right(&mut w, "scan.pdf");
+    let page = tree_of(&w).children[1].content.clone();
+    let (src, alt) = Block::parse(&page).picture().expect("a picture");
+    assert_eq!(alt, "page 1 as a picture");
+    let picture = image::open(&src).unwrap().to_rgb8();
+    assert_eq!(picture.width().max(picture.height()), 1600);
+    assert!(picture.pixels().any(|p| p.0 == [200, 0, 0]), "the cat");
+    // The copy has them beside it.
+    w.handle_command(CMD_SAVE_FF, "", 0).unwrap();
+    assert!(dir.path().join("scan-pictures/page-1.png").exists());
+}
+
+/// `d` on a PDF shows its pages as they look, one picture each, open on the page of
+/// the paragraph, and Escape leaves onto the first paragraph of the page shown.
+#[test]
+fn d_on_a_pdf_shows_its_own_pages() {
+    let (dir, mut w) = setup();
+    let mut children = vec![Settings::default().to_header()];
+    children.extend((1..=90).map(|n| Node::new(format!("<p>Paragraph {n}.</p>"))));
+    let root = Node::branch("", children);
+    let mut fonts = FontSet::app_only();
+    let laid = layout::lay_out(&root, dir.path(), &mut fonts, &layout::picture_size);
+    let count = laid.pages.len();
+    assert!(count >= 2);
+    let bytes = pdf::write(&laid, &mut fonts, "x").unwrap();
+    std::fs::write(dir.path().join("x.pdf"), bytes).unwrap();
+    right(&mut w, "x.pdf");
+    let depth = w.indices_to(&dir.path().join("x.pdf")).unwrap();
+    let mut entry = depth.clone();
+    entry.push(90);
+    w.set_dashboard_entry(&entry);
+    w.enter_dashboard();
+    let spec = w.canvas_spec().unwrap();
+    assert_eq!(spec.sprites.len(), count);
+    let page = w.page.as_ref().unwrap();
+    assert_eq!(page.page, count - 1, "the page the paragraph is on");
+    assert!(page.description().contains("Paragraph 90."));
+    let shown = &page.layout.pages[count - 1];
+    assert!(matches!(shown.items[..], [layout::Item::Image { .. }]));
+    let first = shown.first.clone().unwrap();
+    assert!(first[0] > 1 && first[0] < 90);
+    w.canvas_frame(canvas_input(vec![CanvasEvent::KeyDown {
+        key: DashboardKeysym::Escape,
+        ctrl: false,
+        shift: false,
+        alt: false,
+        repeat: false,
+    }]));
+    let Some(NavigationRequest::SelectPath(to)) = w.poll().navigation_request else {
+        panic!("it leaves onto a paragraph");
+    };
+    assert_eq!(to.last(), Some(&(first[0] as u32)));
+}
+
+/// The app takes a view's pictures all at once, so a long PDF has only the pages
+/// near the one it opens on. The others show their text in its place.
+#[test]
+fn a_long_pdf_draws_the_pages_near() {
+    let (dir, mut w) = setup();
+    let mut children = vec![Settings::default().to_header()];
+    children.extend((1..=1500).map(|n| Node::new(format!("<p>Paragraph {n}.</p>"))));
+    let root = Node::branch("", children);
+    let mut fonts = FontSet::app_only();
+    let laid = layout::lay_out(&root, dir.path(), &mut fonts, &layout::picture_size);
+    let bytes = pdf::write(&laid, &mut fonts, "x").unwrap();
+    std::fs::write(dir.path().join("x.pdf"), bytes).unwrap();
+    right(&mut w, "x.pdf");
+    w.enter_dashboard();
+    let spec = w.canvas_spec().unwrap();
+    assert!(
+        (12..20).contains(&spec.sprites.len()),
+        "{}",
+        spec.sprites.len()
+    );
+    let pages = &w.page.as_ref().unwrap().layout.pages;
+    assert_eq!(pages.len(), laid.pages.len());
+    let (theirs, ours) = (&laid.pages[pages.len() - 1], &pages[pages.len() - 1]);
+    let place = |page: &layout::Page| {
+        page.items
+            .iter()
+            .find_map(|i| match i {
+                layout::Item::Text { x, y, text, .. } => Some((*x, *y, text.clone())),
+                _ => None,
+            })
+            .expect("text")
+    };
+    let ((x, y, text), (at_x, at_y, same)) = (place(theirs), place(ours));
+    assert_eq!(text, same);
+    assert!(
+        (x - at_x).abs() < 1.0 && (y - at_y).abs() < 1.0,
+        "{y} {at_y}"
+    );
+}
+
 #[test]
 fn save_as_ff_is_for_office_files() {
     let (_dir, mut w) = in_document();
@@ -898,6 +1080,8 @@ fn every_string_the_code_asks_for_is_there() {
         include_str!("lib.rs"),
         include_str!("page.rs"),
         include_str!("actions.rs"),
+        include_str!("import/pdf.rs"),
+        include_str!("import/pdf/pages.rs"),
     ] {
         let mut rest = source;
         while let Some(at) = rest.find("\"wordprocessor-") {
@@ -957,4 +1141,161 @@ fn every_string_the_code_asks_for_is_there() {
     for id in built {
         assert!(en.contains(&id.as_str()), "{id} is missing from en-US.ftl");
     }
+}
+
+// ---- Tables, and the top and bottom of the pages -------------------------------------------
+
+/// A document `t.ff`: a header, a footer, a table of two rows that read the same, one
+/// with a list in a cell, and a paragraph.
+fn table_document() -> (tempfile::TempDir, WordProcessor) {
+    let row = || {
+        Node::branch(
+            r#"<div class="row cols-30-70"></div>"#,
+            vec![
+                Node::new(r#"<p class="fill-112233">one <a href="https://a.be">two</a></p>"#),
+                Node::branch(
+                    r#"<div class="cell"></div>"#,
+                    vec![Node::branch(
+                        r#"<p class="numbers start-4">Steps</p>"#,
+                        vec![Node::new("<p>go</p>")],
+                    )],
+                ),
+            ],
+        )
+    };
+    let root = Node::branch(
+        "",
+        vec![
+            Settings::default().to_header(),
+            Node::branch(
+                r#"<div class="page-footer"></div>"#,
+                vec![Node::new("<p>page {page}</p>")],
+            ),
+            row(),
+            row(),
+            Node::new("<p>Last</p>"),
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("t.ff"), ff::encode(&root).unwrap()).unwrap();
+    let mut w = open_at(dir.path());
+    right(&mut w, "t.ff");
+    (dir, w)
+}
+
+/// A row as the app reads it: words of two cells apart.
+fn said(row: &str) -> String {
+    let text = tags::strip_display(&sicompass_sdk::markup::plain(row));
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_table_row_shows_its_cells_and_reads_them_apart() {
+    let (_dir, mut w) = table_document();
+    let all = rows(&mut w);
+    let read: Vec<String> = all.iter().map(|r| said(r)).collect();
+    assert_eq!(
+        read,
+        [
+            "header",
+            "page footer: page {page}",
+            "one two Steps 4. go",
+            "one two Steps 4. go",
+            "Last"
+        ]
+    );
+    let row = &all[2];
+    assert!(row.starts_with(r#"<div class="row cols-30-70">"#), "{row}");
+    assert!(
+        row.contains(r#"<div class="cell fill-112233"><p>one two</p></div> "#),
+        "{row}"
+    );
+    // No field, and nothing Right or Enter would go to instead of the level below.
+    assert!(!row.contains("<input>"));
+    assert_eq!(sicompass_sdk::markup::target_counts(row).total(), 0);
+    let fetched = w.fetch();
+    assert!(matches!(fetched[2], FfonElement::Obj(_)));
+    let FfonElement::Str(css) = fetched.last().unwrap() else {
+        panic!("a style sheet")
+    };
+    assert!(css.contains(".cols-30-70 { grid-template-columns: 30fr 70fr }"));
+    assert!(css.contains(".fill-112233 { background: #112233; color: #ffffff }"));
+}
+
+#[test]
+fn right_goes_into_the_row_the_cursor_is_on_and_into_its_cells() {
+    let (_dir, mut w) = table_document();
+    let all = rows(&mut w);
+    // As the app does where two rows read the same: the row whole, id and all.
+    let id = |row: &str| tags::extract_id(row).expect("an id");
+    assert_ne!(id(&all[2]), id(&all[3]));
+    for (row, pos) in [(2, 2), (3, 3)] {
+        w.push_path(&all[row]);
+        assert_eq!(w.inner, [pos]);
+        assert_eq!(id(&w.fetch_subtree_parent_key().unwrap()), id(&all[row]));
+        w.pop_path();
+    }
+    // By its text alone, the first that reads so.
+    w.push_path(&tags::strip_display(&all[2]));
+    assert_eq!(w.inner, [2]);
+    let cells = rows(&mut w);
+    assert!(said(&cells[1]).starts_with("one two"));
+    // A cell of one paragraph is that paragraph, to edit.
+    assert!(cells[1].contains("<input>"), "{}", cells[1]);
+    assert!(!said(&cells[1]).contains('•'), "a cell is no list item");
+    w.push_path(&cells[2]);
+    let inside = rows(&mut w);
+    assert_eq!(said(&inside[1]), "Steps");
+    w.push_path(&tags::extract_input(&inside[1]).unwrap());
+    assert_eq!(said(&rows(&mut w)[1]), "4. go");
+}
+
+#[test]
+fn a_cell_is_edited_and_a_row_deleted_and_brought_back() {
+    let (_dir, mut w) = table_document();
+    let all = rows(&mut w);
+    w.push_path(&all[3]);
+    let old = tags::extract_input(&rows(&mut w)[1]).unwrap();
+    assert!(w.commit_edit(&old, "one three"));
+    let content =
+        |w: &WordProcessor, at: &[usize]| doc::node_at(&tree(w), at).map(|n| n.content.clone());
+    let cell = content(&w, &[3, 0]).unwrap();
+    assert!(cell.starts_with(r#"<p class="fill-112233">one "#), "{cell}");
+    assert!(Block::parse(&cell).plain().contains("three"));
+    w.pop_path();
+    let before = tree(&w);
+    w.take_timeline_entries();
+    let row = rows(&mut w)[2].clone();
+    assert!(w.delete_item(&row));
+    assert_eq!(tree(&w).children.len(), before.children.len() - 1);
+    let op = w.take_timeline_entries().remove(0);
+    w.undo(&op).unwrap();
+    assert_eq!(tree(&w), before);
+}
+
+#[test]
+fn a_row_with_no_text_of_its_own_refuses_a_style_and_a_list() {
+    let (_dir, mut w) = table_document();
+    let before = tree(&w);
+    let all = rows(&mut w);
+    for cmd in ["style-heading1", CMD_BULLETS] {
+        w.handle_command(cmd, &all[2], 0).unwrap();
+        assert_eq!(
+            w.poll().error.as_deref(),
+            Some(t("wordprocessor-error-no-text", &[]).as_str()),
+            "{cmd}"
+        );
+    }
+    w.handle_command("align-center", &all[1], 0).unwrap();
+    assert!(w.poll().error.is_some());
+    assert_eq!(tree(&w), before);
+    // A table can stand in the middle, and start a page.
+    w.handle_command("align-center", &all[2], 0).unwrap();
+    let all = rows(&mut w);
+    w.handle_command(CMD_PAGE_BREAK, &all[2], 0).unwrap();
+    assert_eq!(w.poll().error, None);
+    assert_eq!(
+        tree(&w).children[2].content,
+        r#"<div class="row cols-30-70 center pagebreak"></div>"#
+    );
 }

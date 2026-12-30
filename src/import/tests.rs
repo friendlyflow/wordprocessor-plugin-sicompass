@@ -330,8 +330,14 @@ fn docx_tables_and_text_boxes() {
 <w:p><w:r><w:t>around</w:t><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#;
     let root = read_docx(body);
     assert_eq!(
-        contents(body_of(&root)),
-        ["<p>cell 1</p>", "<p>cell 2</p>", "<p>around</p>"]
+        lines(body_of(&root)),
+        [
+            r#"<div class="row cols-50-50 plain"></div>"#,
+            "  <p>cell 1</p>",
+            "  <p>cell 2</p>",
+            "<p>boxed</p>",
+            "<p>around</p>",
+        ]
     );
 }
 
@@ -646,7 +652,8 @@ fn zip_names_and_file_names() {
 // ---------------------------------------------------------------- real files
 
 /// Read a fixture that pandoc wrote from `tests/fixtures/in.md` (in that folder:
-/// `pandoc in.md -o sample.docx`, and the same for `sample.odt`).
+/// `pandoc in.md -o sample.docx`, and the same for `sample.odt`). `sample.pdf` is
+/// LibreOffice's of `sample.docx`.
 fn read_fixture(name: &str) -> (Node, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(name);
@@ -711,4 +718,451 @@ fn pandoc_odt() {
     let settings = doc::settings(&root);
     assert_eq!(settings.size, "Letter");
     assert_eq!(settings.font, "Times New Roman");
+}
+
+#[test]
+fn libreoffice_pdf() {
+    let (root, _dir) = read_fixture("sample.pdf");
+    let top = body(&root);
+    let steps = top.iter().find(|n| !n.children.is_empty()).expect("a list");
+    assert_eq!(
+        contents(&steps.children),
+        ["<p>one</p>", "<p>two</p>", "<p>three</p>"]
+    );
+    assert_eq!(
+        contents(&steps.children[1].children),
+        ["<p>nested bullet</p>"]
+    );
+    assert_eq!(
+        Block::parse(&steps.content).plain(),
+        "Some bold, italic and a link here."
+    );
+    let texts: Vec<String> = top
+        .iter()
+        .map(|n| Block::parse(&n.content).plain())
+        .collect();
+    assert_eq!(texts.first().unwrap(), "Sample document");
+    assert_eq!(texts.last().unwrap(), "Done.");
+    assert_eq!(doc::settings(&root).size, "Letter");
+}
+
+/// Written by the word processor itself and read back: paragraphs of many lines and
+/// over pages stay whole, and headings and lists stay what they are.
+#[test]
+fn a_pdf_of_our_own_reads_back() {
+    use crate::{fonts::FontSet, layout};
+    let long = |n: usize| {
+        let words: Vec<String> = (0..90).map(|i| format!("word{}", i * n % 97)).collect();
+        format!("<p>Paragraph {n} {}.</p>", words.join(" "))
+    };
+    let mut children = vec![
+        doc::Settings::default().to_header(),
+        Node::new(r#"<p class="title">The title</p>"#),
+        Node::new("<h1>A heading</h1>"),
+    ];
+    children.extend((1..12).map(|n| Node::new(long(n))));
+    children.push(Node::new("<h2>Lists</h2>"));
+    children.push(Node::branch(
+        r#"<p class="numbers">Steps</p>"#,
+        vec![
+            Node::new(long(20)),
+            Node::branch(
+                r#"<p class="numbers">Second</p>"#,
+                vec![Node::new("<p>Deeper</p>"), Node::new("<p>Deeper again</p>")],
+            ),
+            Node::new("<p>Third</p>"),
+        ],
+    ));
+    children.push(Node::branch(
+        "<p>Points</p>",
+        vec![Node::new("<p>One</p>"), Node::new("<p>Two</p>")],
+    ));
+    children.push(Node::new(
+        "<p>A &lt;b&gt; is no tag, 5. neither a list.</p>",
+    ));
+    let root = Node::branch("", children);
+    let mut fonts = FontSet::app_only();
+    let laid = layout::lay_out(&root, Path::new("/"), &mut fonts, &|_: &Path| None);
+    assert!(laid.pages.len() > 1);
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = crate::pdf::write(&laid, &mut fonts, "x").unwrap();
+    let path = write_file(dir.path(), "x.PDF", &bytes);
+    let back = read(&path, dir.path()).unwrap();
+    fn plain(nodes: &[Node], depth: usize, out: &mut Vec<String>) {
+        for n in nodes {
+            let b = Block::parse(&n.content);
+            out.push(format!(
+                "{depth} {} {:?} {}",
+                b.tag,
+                b.classes,
+                shown(&b.inline)
+            ));
+            plain(&n.children, depth + 1, out);
+        }
+    }
+    let (mut wanted, mut found) = (Vec::new(), Vec::new());
+    plain(body(&root), 0, &mut wanted);
+    plain(body(&back), 0, &mut found);
+    assert_eq!(found, wanted);
+}
+
+// ---------------------------------------------------------------- tables, boxes, headers
+
+/// A tree as lines, two spaces a level.
+fn lines(nodes: &[Node]) -> Vec<String> {
+    fn walk(nodes: &[Node], depth: usize, out: &mut Vec<String>) {
+        for n in nodes {
+            out.push(format!("{}{}", "  ".repeat(depth), n.content));
+            walk(&n.children, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(nodes, 0, &mut out);
+    out
+}
+
+fn docx_cell(props: &str, paras: &str) -> String {
+    format!("<w:tc><w:tcPr>{props}</w:tcPr>{paras}</w:tc>")
+}
+
+#[test]
+fn a_word_table_is_rows_of_cells() {
+    let cell = docx_cell;
+    let table = format!(
+        r#"<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single"/><w:insideV w:val="single"/></w:tblBorders></w:tblPr>
+<w:tblGrid><w:gridCol w:w="3888"/><w:gridCol w:w="3888"/><w:gridCol w:w="5184"/></w:tblGrid>
+<w:tr>{}{}</w:tr><w:tr>{}{}{}</w:tr><w:tr>{}{}{}</w:tr></w:tbl>"#,
+        cell(
+            r#"<w:gridSpan w:val="2"/><w:shd w:val="clear" w:fill="112233"/>"#,
+            &para("", &run("wide"))
+        ),
+        cell("", &para("", &run("c"))),
+        cell(r#"<w:vMerge w:val="restart"/>"#, &para("", &run("down"))),
+        cell(
+            "",
+            &format!("{}{}", para("", &run("two")), para("", &run("three")))
+        ),
+        cell("", &para("", "")),
+        cell("<w:vMerge/>", &para("", "")),
+        cell("", &para("", &run("e"))),
+        cell("", &para("", &run("f"))),
+    );
+    let root = read_docx(&format!("{table}{}", para("", &run("after"))));
+    assert_eq!(
+        lines(body_of(&root)),
+        [
+            r#"<div class="row cols-30-30-40"></div>"#,
+            r#"  <p class="span-2 fill-112233">wide</p>"#,
+            "  <p>c</p>",
+            r#"<div class="row cols-30-30-40"></div>"#,
+            "  <p>down</p>",
+            r#"  <div class="cell"></div>"#,
+            "    <p>two</p>",
+            "    <p>three</p>",
+            "  <p></p>",
+            r#"<div class="row cols-30-30-40"></div>"#,
+            r#"  <p class="merged"></p>"#,
+            "  <p>e</p>",
+            "  <p>f</p>",
+            "<p>after</p>",
+        ]
+    );
+}
+
+/// A Word text box `x` inches from the text's left side and `y` below its paragraph,
+/// `w` wide and one high, saved twice as Word does.
+fn docx_box(x: f32, y: f32, w: f32, text: &str) -> String {
+    let emu = |inch: f32| (inch * 914_400.0) as i64;
+    let inside = format!("<w:txbxContent>{}</w:txbxContent>", para("", &run(text)));
+    format!(
+        r#"<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><mc:Choice Requires="wps"><w:drawing><wp:anchor><wp:positionH relativeFrom="column"><wp:posOffset>{}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>{}</wp:posOffset></wp:positionV><wp:extent cx="{}" cy="914400"/><wp:wrapNone/><wp:docPr id="1" name="Box"/><a:graphic><a:graphicData><wps:wsp><wps:spPr><a:ln><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr><wps:txbx>{inside}</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox>{inside}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>"#,
+        emu(x),
+        emu(y),
+        emu(w)
+    )
+}
+
+#[test]
+fn word_text_boxes_side_by_side_are_a_row_and_are_read_once() {
+    // The text is nine inches wide.
+    let anchor = para(
+        "",
+        &format!(
+            "{}{}{}",
+            docx_box(4.5, 0.1, 4.5, "right"),
+            docx_box(0.0, 0.1, 3.6, "left"),
+            docx_box(0.0, 1.5, 9.0, "below")
+        ),
+    );
+    let root = read_docx(&format!("{anchor}{}", para("", &run("after"))));
+    let found = lines(body_of(&root));
+    assert_eq!(
+        found,
+        [
+            r#"<div class="row cols-40-10-50"></div>"#,
+            "  <p>left</p>",
+            r#"  <p class="plain"></p>"#,
+            "  <p>right</p>",
+            r#"<div class="row cols-100"></div>"#,
+            "  <p>below</p>",
+            "<p>after</p>",
+        ],
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_box_in_the_paragraph_that_starts_a_page_is_on_that_page() {
+    let body = format!(
+        r#"{}<w:p><w:pPr><w:pageBreakBefore/></w:pPr>{}</w:p>{}"#,
+        para("", &run("one")),
+        docx_box(0.0, 0.1, 9.0, "boxed"),
+        para("", &run("two"))
+    );
+    assert_eq!(
+        lines(body_of(&read_docx(&body))),
+        [
+            "<p>one</p>",
+            r#"<div class="row cols-100 pagebreak"></div>"#,
+            "  <p>boxed</p>",
+            "<p>two</p>",
+        ]
+    );
+}
+
+/// `docx` with a header and footer: `parts` are their file names and what is in them.
+fn docx_with_parts(section: &str, parts: &[(&str, &str, &str)]) -> Vec<u8> {
+    let rels: String = parts
+        .iter()
+        .map(|(id, file, _)| {
+            format!(r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/x" Target="{file}"/>"#)
+        })
+        .collect();
+    let rels = DOC_RELS.replace("</Relationships>", &format!("{rels}</Relationships>"));
+    let document = format!(
+        r#"<w:document {W_NS}><w:body>{}<w:sectPr>{section}<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr></w:body></w:document>"#,
+        para("", &run("body"))
+    );
+    let names: Vec<(String, String)> = parts
+        .iter()
+        .map(|(_, file, xml)| {
+            let tag = if file.starts_with("header") {
+                "w:hdr"
+            } else {
+                "w:ftr"
+            };
+            (
+                format!("word/{file}"),
+                format!("<{tag} {W_NS}>{xml}</{tag}>"),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("[Content_Types].xml", b"<Types/>"),
+        ("_rels/.rels", ROOT_RELS.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/styles.xml", STYLES.as_bytes()),
+        ("word/numbering.xml", NUMBERING.as_bytes()),
+        ("word/theme/theme1.xml", THEME.as_bytes()),
+    ];
+    files.extend(names.iter().map(|(n, x)| (n.as_str(), x.as_bytes())));
+    zip_of(&files)
+}
+
+fn read_bytes(name: &str, bytes: &[u8]) -> Node {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_file(dir.path(), name, bytes);
+    read(&path, &dir.path().join("pictures")).unwrap()
+}
+
+const PAGE: &str = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+
+#[test]
+fn a_word_header_and_footer_are_read_with_their_fields() {
+    let tab = "<w:r><w:tab/></w:r>";
+    let pages = r#"<w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>9</w:t></w:r></w:fldSimple>"#;
+    let bytes = docx_with_parts(
+        r#"<w:headerReference w:type="default" r:id="h1"/><w:footerReference w:type="default" r:id="f1"/><w:titlePg/>"#,
+        &[
+            ("h1", "header1.xml", &para("", &run("Report"))),
+            (
+                "f1",
+                "footer1.xml",
+                &para(
+                    "",
+                    &format!("{}{tab}{tab}{PAGE}{}{pages}", run("draft"), run(" of ")),
+                ),
+            ),
+        ],
+    );
+    let root = read_bytes("a.docx", &bytes);
+    let found = lines(body_of(&root));
+    assert_eq!(found[0], r#"<div class="page-header first"></div>"#);
+    assert_eq!(found[1], r#"<div class="page-header"></div>"#);
+    assert_eq!(found[2], "  <p>Report</p>");
+    let footer: Vec<&str> = found[4..9].iter().map(|l| l.trim()).collect();
+    assert_eq!(footer[0], r#"<div class="page-footer"></div>"#);
+    assert!(footer[1].starts_with(r#"<div class="row "#), "{footer:?}");
+    assert_eq!(footer[2], "<p>draft</p>");
+    assert_eq!(footer[4], r#"<p class="right">{page} of {pages}</p>"#);
+    assert_eq!(found.last().unwrap(), "<p>body</p>");
+}
+
+#[test]
+fn a_footer_with_only_the_number_is_a_setting() {
+    let number = format!(r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr>{PAGE}</w:p>"#);
+    let bytes = docx_with_parts(
+        r#"<w:footerReference w:type="default" r:id="f1"/>"#,
+        &[("f1", "footer1.xml", &number)],
+    );
+    let root = read_bytes("a.docx", &bytes);
+    assert_eq!(lines(body_of(&root)), ["<p>body</p>"]);
+    let settings = doc::settings(&root);
+    assert_eq!(settings.get(doc::KEY_PAGE_NUMBER), "bottom center");
+}
+
+#[test]
+fn a_heading_has_its_number_and_a_list_its_start() {
+    const NUMBERS: &str = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:abstractNum w:abstractNumId="10"><w:lvl w:ilvl="0"><w:start w:val="4"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+<w:abstractNum w:abstractNumId="30"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl></w:abstractNum>
+<w:num w:numId="1"><w:abstractNumId w:val="10"/></w:num><w:num w:numId="3"><w:abstractNumId w:val="30"/></w:num></w:numbering>"#;
+    let heading = |style: &str, level: u32, text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="{style}"/><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="3"/></w:numPr></w:pPr>{}</w:p>"#,
+            run(text)
+        )
+    };
+    let body = [
+        heading("berschrift1", 0, "One"),
+        heading("berschrift1", 0, "Two"),
+        heading("Heading2", 1, "Under"),
+        para("", &run("steps")),
+        item(1, 0, "fourth"),
+        item(1, 0, "fifth"),
+    ]
+    .concat();
+    let document = format!(r#"<w:document {W_NS}><w:body>{body}{SECTION}</w:body></w:document>"#);
+    let bytes = zip_of(&[
+        ("[Content_Types].xml", b"<Types/>"),
+        ("_rels/.rels", ROOT_RELS.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", DOC_RELS.as_bytes()),
+        ("word/styles.xml", STYLES.as_bytes()),
+        ("word/numbering.xml", NUMBERS.as_bytes()),
+        ("word/theme/theme1.xml", THEME.as_bytes()),
+    ]);
+    assert_eq!(
+        lines(body_of(&read_bytes("a.docx", &bytes))),
+        [
+            "<h1>1 One</h1>",
+            "<h1>2 Two</h1>",
+            "<h2>2.1 Under</h2>",
+            r#"<p class="numbers start-4">steps</p>"#,
+            "  <p>fourth</p>",
+            "  <p>fifth</p>",
+        ]
+    );
+}
+
+#[test]
+fn a_document_says_how_its_headings_look() {
+    let styles = STYLES.replace(
+        r#"w:hAnsiTheme="majorHAnsi"/><w:b/></w:rPr>"#,
+        r#"w:hAnsiTheme="majorHAnsi"/><w:color w:val="1C6C73"/><w:sz w:val="28"/></w:rPr>"#,
+    );
+    let document = format!(
+        r#"<w:document {W_NS}><w:body>{}{}{SECTION}</w:body></w:document>"#,
+        para("berschrift1", &run("Head")),
+        para(
+            "",
+            &run("text of the document, more of it than of the heading")
+        )
+    );
+    let bytes = zip_of(&[
+        ("[Content_Types].xml", b"<Types/>"),
+        ("_rels/.rels", ROOT_RELS.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", DOC_RELS.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
+        ("word/theme/theme1.xml", THEME.as_bytes()),
+    ]);
+    let look = doc::settings(&read_bytes("a.docx", &bytes)).look("heading1");
+    assert_eq!(look.size_pt, Some(14.0));
+    assert_eq!(look.bold, Some(false));
+    assert_eq!(look.color, Some(0x1C6C73FF));
+}
+
+#[test]
+fn an_openoffice_table_has_its_covered_cells_and_columns() {
+    let cell = |attrs: &str, text: &str| {
+        format!(r#"<table:table-cell {attrs}><text:p>{text}</text:p></table:table-cell>"#)
+    };
+    let covered = "<table:covered-table-cell/>";
+    let root = read_odt(&format!(
+        r#"<table:table><table:table-column table:number-columns-repeated="2"/>
+<table:table-header-rows><table:table-row>{}{covered}</table:table-row></table:table-header-rows>
+<table:table-row>{}{}</table:table-row><table:table-row>{covered}{}</table:table-row></table:table><text:p>after</text:p>"#,
+        cell(r#"table:number-columns-spanned="2""#, "wide"),
+        cell(r#"table:number-rows-spanned="2""#, "down"),
+        cell("", "a"),
+        cell("", "b"),
+    ));
+    let found = lines(body_of(&root));
+    assert_eq!(
+        found,
+        [
+            r#"<div class="row cols-50-50 plain"></div>"#,
+            r#"  <p class="span-2">wide</p>"#,
+            r#"<div class="row cols-50-50 plain"></div>"#,
+            "  <p>down</p>",
+            "  <p>a</p>",
+            r#"<div class="row cols-50-50 plain"></div>"#,
+            r#"  <p class="merged"></p>"#,
+            "  <p>b</p>",
+            "<p>after</p>",
+        ]
+    );
+}
+
+#[test]
+fn openoffice_text_boxes_and_a_group_of_shapes_are_where_they_stand() {
+    let shape = |x: &str, text: &str| {
+        format!(
+            r#"<draw:custom-shape text:anchor-type="char" svg:x="{x}" svg:y="0.1in" svg:width="2in" svg:height="1in"><text:p>{text}</text:p></draw:custom-shape>"#
+        )
+    };
+    let root = read_odt(&format!(
+        r#"<text:p>{}<draw:g text:anchor-type="char">{}</draw:g></text:p><text:p>after</text:p>"#,
+        shape("0in", "left"),
+        shape("3in", "right")
+    ));
+    let found = lines(body_of(&root));
+    assert!(
+        found[0].starts_with(r#"<div class="row cols-"#),
+        "{found:?}"
+    );
+    assert_eq!(found[1], "  <p>left</p>");
+    assert_eq!(found[3], "  <p>right</p>");
+    // Text goes round these, so the paragraph they hang on is still there.
+    assert_eq!(found[4..], ["<p></p>", "<p>after</p>"]);
+}
+
+#[test]
+fn a_float_beyond_its_text_is_kept_on_the_paper() {
+    let mut block = Block::default();
+    let float = Float {
+        x: -0.5,
+        w: 0.25,
+        y: -72.0,
+        h: 10.0,
+        top_mm: None,
+        lined: false,
+        fill: None,
+        wraps: true,
+        paras: Vec::new(),
+    };
+    floats::pin(&mut block, &float, (25.0, 30.0), 160.0);
+    assert_eq!(crate::styles::at(&block.classes), Some((0.0, 5.0, 40.0)));
 }

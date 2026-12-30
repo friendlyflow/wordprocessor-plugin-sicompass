@@ -20,6 +20,59 @@ pub fn app_face(bold: bool) -> Face {
     Face::from_bytes(bytes, 0).expect("the bundled DejaVu Sans Mono is a font")
 }
 
+/// The kinds of letters a family can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Mono,
+    Sans,
+    Serif,
+}
+
+impl Kind {
+    /// The families to stand in for one of this kind, the likeliest there first. None
+    /// for letters all as wide as each other: the app's own font is that.
+    fn families(self) -> &'static [&'static str] {
+        match self {
+            Kind::Mono => &[],
+            Kind::Sans => &["Liberation Sans", "Noto Sans", "DejaVu Sans", "Helvetica"],
+            Kind::Serif => &["Liberation Serif", "Noto Serif", "DejaVu Serif", "Times"],
+        }
+    }
+}
+
+/// The kind `family` is, by its name. Most have no word for it, and most of those
+/// are sans.
+pub fn kind_of(family: &str) -> Kind {
+    let name = family.trim().to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    if name.is_empty() || any(&["mono", "courier", "code", "consol", "typewriter"]) {
+        Kind::Mono
+    } else if any(&["sans"]) {
+        Kind::Sans
+    } else if any(&[
+        "serif",
+        "times",
+        "roman",
+        "cambria",
+        "georgia",
+        "garamond",
+        "palatino",
+        "book antiqua",
+        "bookman",
+        "century",
+        "baskerville",
+        "caslon",
+        "bodoni",
+        "didot",
+        "minion",
+        "constantia",
+    ]) {
+        Kind::Serif
+    } else {
+        Kind::Sans
+    }
+}
+
 /// The faces looked up so far, by family, bold and italic.
 #[derive(Default)]
 pub struct FontSet {
@@ -67,6 +120,21 @@ impl FontSet {
         (!face.family().eq_ignore_ascii_case(family.trim())).then(|| face.family().to_owned())
     }
 
+    /// The family to draw `family` in: itself where the computer finds it, else the
+    /// one of its kind that stands in. The app looks a family up by name and knows
+    /// nothing of kinds, so this is what an item on a page names.
+    pub fn drawn_in(&mut self, family: &str) -> String {
+        if family.trim().is_empty() || self.app_only {
+            return family.to_owned();
+        }
+        let (face, found) = self.entry(family, false, false);
+        if found && sicompass_sdk::fonts::face(family, false, false).is_none() {
+            face.family().to_owned()
+        } else {
+            family.to_owned()
+        }
+    }
+
     fn entry(&mut self, family: &str, bold: bool, italic: bool) -> (Face, bool) {
         let key = (family.trim().to_lowercase(), bold, italic);
         if let Some(found) = self.faces.get(&key) {
@@ -77,6 +145,16 @@ impl FontSet {
         } else {
             sicompass_sdk::fonts::face(family, bold, italic)
         };
+        let system = system.or_else(|| {
+            let kind = if self.app_only {
+                Kind::Mono
+            } else {
+                kind_of(family)
+            };
+            kind.families()
+                .iter()
+                .find_map(|f| sicompass_sdk::fonts::face(f, bold, italic))
+        });
         let found = match system {
             Some(face) => (face, true),
             None => (app_face(bold), false),

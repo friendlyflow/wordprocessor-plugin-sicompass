@@ -7,7 +7,8 @@
 //!
 //! It opens on a folder (the `wordprocessorPath` setting, the home folder at
 //! first) and lists its folders and documents: `.ff` files, which it reads and
-//! writes, and Word (`.docx`) and OpenOffice (`.odt`) files, which it only reads.
+//! writes, and Word (`.docx`), OpenOffice (`.odt`) and PDF files, which it only
+//! reads.
 //! Ctrl+A and Ctrl+I make a document (a name) or a folder (a name ending in `:`),
 //! `i` renames, and Ctrl+D moves to the trash, which Ctrl+Z undoes.
 //!
@@ -49,6 +50,7 @@ pub mod localize;
 pub mod page;
 pub mod pdf;
 pub mod rich;
+pub mod rows;
 pub mod styles;
 
 use std::path::{Path, PathBuf};
@@ -146,6 +148,11 @@ const RADIOS: &[(usize, &str, &str)] = &[
         "wordprocessor-setting-heading-font",
     ),
 ];
+
+fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
 
 fn is_radio(level: usize) -> bool {
     RADIOS.iter().any(|(l, _, _)| *l == level)
@@ -298,32 +305,50 @@ impl WordProcessor {
         let Some(d) = &self.file else {
             return Vec::new();
         };
+        if let Some(why) = &d.failed {
+            return vec![FfonElement::new_str(tags::escape(why))];
+        }
         let Some(level) = d.doc.node_at(inner) else {
             return Vec::new();
         };
         let base = d.base();
         let mut rows = vec![FfonElement::new_obj(t("wordprocessor-header", &[]))];
         // At the top the header is a node of its own, the first, and its row is
-        // the one above. Below, a level's items are a list's.
+        // the one above.
         let skip = usize::from(inner.is_empty() && doc::has_header(&d.doc.root));
-        let kind = if inner.is_empty() {
-            None
-        } else {
-            Some(styles::list_kind(&Block::parse(&level.content).classes))
-        };
+        // Below, a level's items are a list's, unless it is a table's row, a cell, or
+        // what is at the top or bottom of the pages.
+        let owner = Block::parse(&level.content);
+        let kind =
+            (!inner.is_empty() && !owner.is_container()).then(|| styles::list_kind(&owner.classes));
+        let start = styles::start(&owner.classes) - 1;
+        let depth = (1..inner.len())
+            .filter_map(|len| d.doc.node_at(&inner[..len]))
+            .filter(|n| !Block::parse(&n.content).is_container())
+            .count();
         for (pos, child) in level.children.iter().enumerate().skip(skip) {
             let mut path = inner.to_vec();
             path.push(pos);
-            let marker = kind.map(|k| styles::marker(k, inner.len() - 1, pos));
+            let marker = kind.map(|k| styles::marker(k, depth, start + pos));
             rows.push(paragraph_row(d, &path, child, marker.as_deref(), &base));
         }
         // The style sheet goes last. The app takes it out and moves its cursor
         // up for each one it takes from above it, which after an edit (the
         // cursor already counted without it) would move it off its row.
-        rows.push(FfonElement::Str(format!(
-            "<style>{}</style>",
-            styles::style_sheet()
-        )));
+        let settings = doc::settings(&d.doc.root);
+        let looks: Vec<_> = styles::BLOCK_STYLES
+            .iter()
+            .map(|s| (s, settings.look(s.id)))
+            .filter(|(_, look)| *look != styles::Look::default())
+            .map(|(s, look)| (s, look, settings.resolve(s).size / settings.font_size_pt))
+            .collect();
+        let shown: Vec<String> = rows.iter().map(|r| key_of(r).to_owned()).collect();
+        let sheet = format!(
+            "{} {}",
+            styles::style_sheet(),
+            styles::level_sheet(&looks, &shown)
+        );
+        rows.push(FfonElement::Str(format!("<style>{}</style>", sheet.trim())));
         rows
     }
 
@@ -425,20 +450,23 @@ impl WordProcessor {
 
     // ---- Opening and closing ------------------------------------------------
 
-    fn open_file(&mut self, path: &Path) -> bool {
+    fn open_file(&mut self, path: &Path) {
+        self.file = Some(self.read(path));
+        self.inner.clear();
+    }
+
+    /// The document at `path`, or one that says why it could not be opened: the
+    /// app goes into the row either way, and has to find something there.
+    fn read(&mut self, path: &Path) -> Document {
         self.opened += 1;
         let pictures = self.cache.join(self.opened.to_string());
-        match Document::open(path, &pictures) {
-            Ok(d) => {
-                self.file = Some(d);
-                self.inner.clear();
-                true
-            }
-            Err(err) => self.fail(
+        Document::open(path, &pictures).unwrap_or_else(|err| {
+            let why = t(
                 "wordprocessor-error-open",
                 &[("file", file_name(path)), ("err", err)],
-            ),
-        }
+            );
+            Document::failed(path.to_owned(), why)
+        })
     }
 
     /// The node path one level below `inner` that `segment` names, the way the
@@ -479,19 +507,27 @@ impl WordProcessor {
             path.push(HEADER);
             return path;
         }
-        let src = tags::extract_src(&inner).or_else(|| tags::extract_src(segment));
-        if let Some(found) = src.and_then(|(n, _)| d.doc.path_of(n))
+        let src = tags::extract_src(&inner)
+            .map(|(n, _)| n)
+            .or_else(|| rows::number_of(segment));
+        if let Some(found) = src.and_then(|n| d.doc.path_of(n))
             && found.len() == self.inner.len() + 1
             && found.starts_with(&self.inner)
         {
             return found;
         }
         let level = d.doc.node_at(&self.inner);
+        let base = d.base();
         let pos = level
             .and_then(|p| {
-                p.children
-                    .iter()
-                    .position(|c| c.content == segment || Block::parse(&c.content).plain() == clean)
+                p.children.iter().position(|c| {
+                    let block = Block::parse(&c.content);
+                    if block.is_container() {
+                        // It goes by what its row shows.
+                        return tags::strip_display(&container_row(c, 0, &block, &base)) == clean;
+                    }
+                    c.content == segment || block.plain() == clean
+                })
             })
             .unwrap_or(usize::MAX);
         path.push(pos);
@@ -593,7 +629,11 @@ impl WordProcessor {
             let Some(node) = d.doc.node_at(&path) else {
                 return false;
             };
-            let block = edited_block(Block::parse(&node.content), text, &base, plain);
+            let block = Block::parse(&node.content);
+            if block.is_container() {
+                return self.fail("wordprocessor-error-no-text", &[]);
+            }
+            let block = edited_block(block, text, &base, plain);
             return match d.doc.replace_at(&path, &block.to_content()) {
                 Ok(true) => self.save(),
                 Ok(false) => true,
@@ -965,7 +1005,9 @@ impl WordProcessor {
         }
         let d = self.file.as_ref()?;
         let inner = tags::extract_input(elem_key).unwrap_or_else(|| elem_key.to_owned());
-        let (n, _) = tags::extract_src(&inner).or_else(|| tags::extract_src(elem_key))?;
+        let n = tags::extract_src(&inner)
+            .map(|(n, _)| n)
+            .or_else(|| rows::number_of(elem_key))?;
         d.doc
             .path_of(n)
             .filter(|p| p.as_slice() != [0] || !doc::has_header(&d.doc.root))
@@ -1002,6 +1044,9 @@ impl WordProcessor {
             let mut block = Block::parse(&node.content);
             if block.is_picture() {
                 return Err("wordprocessor-error-picture-list");
+            }
+            if block.is_container() {
+                return Err("wordprocessor-error-no-text");
             }
             block.remove_class(styles::BULLETS);
             block.remove_class(styles::NUMBERS);
@@ -1045,6 +1090,9 @@ impl WordProcessor {
                 if b.is_picture() {
                     return Err("wordprocessor-error-picture-style");
                 }
+                if b.is_container() {
+                    return Err("wordprocessor-error-no-text");
+                }
                 b.set_style(style);
                 Ok(())
             }) {
@@ -1074,6 +1122,10 @@ impl WordProcessor {
         }
         if let Some((align, _, _)) = styles::ALIGNMENTS.iter().find(|(_, _, id)| *id == cmd) {
             if self.change_block(elem_key, "wordprocessor-op-align", |b| {
+                // A table can stand in the middle of the page.
+                if b.is_container() && !b.is_row() {
+                    return Err("wordprocessor-error-no-text");
+                }
                 b.set_align(*align);
                 Ok(())
             }) {
@@ -1088,6 +1140,9 @@ impl WordProcessor {
             CMD_PAGE_BREAK => {
                 let mut on = false;
                 if self.change_block(elem_key, "wordprocessor-op-page-break", |b| {
+                    if b.is_container() && !b.is_row() {
+                        return Err("wordprocessor-error-no-text");
+                    }
                     on = !b.has_class(styles::PAGE_BREAK);
                     if on {
                         b.add_class(styles::PAGE_BREAK);
@@ -1117,6 +1172,10 @@ impl WordProcessor {
     /// row.
     fn document_for(&mut self, elem_key: &str) -> Option<Document> {
         if let Some(d) = &self.file {
+            if let Some(why) = &d.failed {
+                self.error = Some(why.clone());
+                return None;
+            }
             return Some(d.copy());
         }
         let name = self.entry_name(elem_key);
@@ -1125,15 +1184,12 @@ impl WordProcessor {
             self.fail("wordprocessor-error-no-document", &[]);
             return None;
         }
-        self.opened += 1;
-        let pictures = self.cache.join(self.opened.to_string());
-        match Document::open(&path, &pictures) {
-            Ok(d) => Some(d),
-            Err(err) => {
-                self.fail("wordprocessor-error-open", &[("file", name), ("err", err)]);
-                None
-            }
+        let d = self.read(&path);
+        if let Some(why) = d.failed {
+            self.error = Some(why);
+            return None;
         }
+        Some(d)
     }
 
     fn export(&mut self, elem_key: &str, kind: Export) {
@@ -1150,6 +1206,14 @@ impl WordProcessor {
             }
         };
         let (target, bytes) = match kind {
+            // Its text over the original, which looks like more than that.
+            Export::Pdf if is_pdf(&d.path) => {
+                self.fail(
+                    "wordprocessor-error-exists",
+                    &[("file", file_name(&d.path))],
+                );
+                return;
+            }
             Export::Pdf => {
                 let layout = layout::lay_out(
                     &d.doc.root,
@@ -1269,12 +1333,7 @@ impl WordProcessor {
                     .and_then(|e| on.and_then(|i| e.into_iter().nth(i)))
                     .filter(|e| !e.is_dir)
                     .map(|e| e.name);
-                self.opened += 1;
-                let pictures = self.cache.join(self.opened.to_string());
-                (
-                    name.and_then(|n| Document::open(&self.dir.join(n), &pictures).ok()),
-                    Vec::new(),
-                )
+                (name.map(|n| self.read(&self.dir.join(n))), Vec::new())
             }
         };
         let Some(d) = d else {
@@ -1282,15 +1341,28 @@ impl WordProcessor {
             self.page = None;
             return;
         };
-        let layout = layout::lay_out(
-            &d.doc.root,
-            &d.base(),
-            &mut self.fonts,
-            &layout::picture_size,
-        );
-        let on = layout::page_of(&layout, &at);
         let title = t("wordprocessor-page-title", &[("file", file_name(&d.path))]);
-        self.page = Some(PageView::new(layout, on, title, &page::load_picture));
+        // A PDF's pages are there already, as they look.
+        let shown = d
+            .pages
+            .as_ref()
+            .and_then(|pages| pages.show(&d.path, &at, &mut self.fonts));
+        self.page = Some(match shown {
+            Some((layout, on, pictures)) => {
+                let pictures = std::cell::RefCell::new(pictures);
+                PageView::new(layout, on, title, &|p| pictures.borrow_mut().remove(p))
+            }
+            None => {
+                let layout = layout::lay_out(
+                    &d.doc.root,
+                    &d.base(),
+                    &mut self.fonts,
+                    &layout::picture_size,
+                );
+                let on = layout::page_of(&layout, &at);
+                PageView::new(layout, on, title, &page::load_picture)
+            }
+        });
         self.page_file = Some(d.path.clone());
     }
 
@@ -1391,6 +1463,33 @@ fn radio(label: &str, choices: impl Iterator<Item = (String, bool)>) -> FfonElem
     FfonElement::Obj(obj)
 }
 
+/// The text of a row.
+fn key_of(row: &FfonElement) -> &str {
+    match row {
+        FfonElement::Str(s) => s,
+        FfonElement::Obj(o) => &o.key,
+    }
+}
+
+/// The row of a node with no text of its own, number `n` in the document. What is at the
+/// top or bottom of the pages says that it is.
+fn container_row(node: &Node, n: usize, block: &Block, base: &Path) -> String {
+    let label = block.is_running().then(|| {
+        let first = if block.has_class(styles::FIRST) {
+            "first-"
+        } else {
+            ""
+        };
+        let side = if block.has_class(styles::PAGE_HEADER) {
+            styles::PAGE_HEADER
+        } else {
+            styles::PAGE_FOOTER
+        };
+        t(&format!("wordprocessor-{first}{side}"), &[])
+    });
+    rows::container_row(node, n, label.as_deref(), base)
+}
+
 /// A paragraph's row: its block round a field holding its text, pictures named
 /// by where they are on this computer, so the list can show them.
 fn paragraph_row(
@@ -1403,7 +1502,9 @@ fn paragraph_row(
     let n = d.doc.preorder_of(path).unwrap_or(0);
     let src = tags::format_src(n);
     let block = Block::parse(&node.content);
-    let key = if block.is_picture() {
+    let key = if block.is_container() {
+        container_row(node, n, &block, base)
+    } else if block.is_picture() {
         let (picture, alt) = block.picture().unwrap_or_default();
         let shown = doc::image_tag(&absolute(base, &picture), &alt);
         format!(
@@ -1841,10 +1942,7 @@ impl Plugin for WordProcessor {
             }
             (None, _) => return None,
         };
-        rows.get(pos).map(|row| match row {
-            FfonElement::Str(s) => s.clone(),
-            FfonElement::Obj(o) => o.key.clone(),
-        })
+        rows.get(pos).map(|row| key_of(row).to_owned())
     }
 
     fn commit_edit(&mut self, old: &str, new: &str) -> bool {
@@ -2120,7 +2218,19 @@ impl Plugin for WordProcessor {
         if self.page.is_none() {
             self.open_page();
         }
-        self.page.as_mut().map(PageView::spec)
+        // With no page there is still a canvas, whose first frame leaves it. With
+        // none the app would ask for `dashboard_render`, which is what an app too
+        // old for a canvas shows, and which nothing leaves.
+        Some(match self.page.as_mut() {
+            Some(page) => page.spec(),
+            None => CanvasSpec {
+                size: canvas::CanvasSize::Fill,
+                sprites: Vec::new(),
+                sounds: Vec::new(),
+                smooth: true,
+                description: t("wordprocessor-say-no-document", &[]),
+            },
+        })
     }
 
     fn canvas_frame(&mut self, input: CanvasInput) -> CanvasFrame {

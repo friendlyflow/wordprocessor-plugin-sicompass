@@ -9,6 +9,12 @@
 //! be. Lines go down the page until the next would pass the bottom margin, and on
 //! to the next page. A picture that does not fit what is left of a page starts the
 //! next one, and one taller than a page is made smaller to fit.
+//!
+//! A table row is laid out cell by cell, each on a strip of its own as if it had no
+//! end, and the strips are then put side by side. A row too tall for what is left of
+//! a page goes on over the page, cut between two lines ([`row`]). What is at the top
+//! and bottom of every page is laid out last, when the number of pages is known
+//! ([`Running`]).
 
 use std::path::{Path, PathBuf};
 
@@ -160,6 +166,8 @@ struct Frag {
     text: String,
     style: RunStyle,
     width: f32,
+    /// A tab: room up to the next stop.
+    tab: bool,
 }
 
 /// One line, its fragments in order.
@@ -169,20 +177,79 @@ struct Line {
     width: f32,
 }
 
+/// How far apart tab stops are, a word processor's half inch.
+const TAB_STOP: f32 = 36.0;
+/// What a tab is in the text of a document read from an office file.
+const TAB: &str = "    ";
+/// The room between a cell's lines and its text, across and down.
+const CELL_PAD: (f32, f32) = (5.0, 2.0);
+/// A table's lines.
+const LINE_WIDTH: f32 = 0.6;
+const LINE_COLOR: u32 = 0x808080FF;
+const PAPER: u32 = 0xFFFFFFFF;
+/// How far from the paper's edge a page header or footer is at the most.
+const EDGE: f32 = 12.5 * PT_PER_MM;
+
 /// The layout's state as it goes down the pages.
 struct Pen<'a> {
+    root: &'a Node,
     settings: &'a Settings,
     fonts: &'a mut FontSet,
+    base: &'a Path,
+    picture_size: &'a dyn Fn(&Path) -> Option<(u32, u32)>,
     width: f32,
     height: f32,
-    margin: f32,
+    /// Where text goes between, across the page.
+    left: f32,
+    right: f32,
+    /// How wide the document's text is, also inside a cell.
+    text_width: f32,
+    /// Where text starts on the first page and on the others, and ends.
+    tops: [f32; 2],
+    bottom: f32,
     y: f32,
+    /// The room left after the last paragraph.
+    trail: f32,
     pages: Vec<Page>,
     /// The paragraph being laid out, for each page's `first`.
     current: Vec<usize>,
+    /// On a strip of its own: a cell, or the top or bottom of a page.
+    strip: bool,
+    /// The bottom of every line on a strip, where it can be cut.
+    cuts: Vec<f32>,
+    /// What is behind the text.
+    paper: u32,
+    /// The page's number and how many there are, for what is on every page.
+    numbers: Option<(usize, usize)>,
 }
 
-impl Pen<'_> {
+impl<'a> Pen<'a> {
+    /// A pen for a strip between `left` and `right`.
+    fn strip(&mut self, left: f32, right: f32, paper: u32) -> Pen<'_> {
+        Pen {
+            root: self.root,
+            settings: self.settings,
+            fonts: self.fonts,
+            base: self.base,
+            picture_size: self.picture_size,
+            width: self.width,
+            height: self.height,
+            left,
+            right: right.max(left + 1.0),
+            text_width: self.text_width,
+            tops: [0.0; 2],
+            bottom: f32::INFINITY,
+            y: 0.0,
+            trail: 0.0,
+            pages: vec![Page::default()],
+            current: self.current.clone(),
+            strip: true,
+            cuts: Vec::new(),
+            paper,
+            numbers: self.numbers,
+        }
+    }
+
     fn page(&mut self) -> &mut Page {
         if self.pages.is_empty() {
             self.new_page();
@@ -191,22 +258,49 @@ impl Pen<'_> {
     }
 
     fn new_page(&mut self) {
+        if self.strip {
+            return;
+        }
         self.pages.push(Page {
             first: Some(self.current.clone()),
             ..Page::default()
         });
-        self.y = self.margin;
+        self.y = self.top();
+        self.trail = 0.0;
+    }
+
+    /// Where text starts on the page the pen is on.
+    fn top(&self) -> f32 {
+        self.tops[usize::from(self.pages.len() > 1)]
     }
 
     fn bottom(&self) -> f32 {
-        self.height - self.margin
+        self.bottom
+    }
+
+    /// Whether nothing is on the page yet.
+    fn fresh(&self) -> bool {
+        self.pages.last().is_none_or(|p| p.items.is_empty())
+    }
+
+    /// The colour `color` is drawn in: itself where it can be read on what is
+    /// behind it.
+    fn ink(&self, color: Option<u32>) -> u32 {
+        match color {
+            Some(c) if self.paper == PAPER || styles::contrast(c, self.paper) >= 3.0 => c,
+            _ => styles::ink_on(self.paper),
+        }
+    }
+
+    /// The height of a strip, without the room after its last paragraph.
+    fn used(&self) -> f32 {
+        (self.y - self.trail).max(0.0)
     }
 
     /// Room for `h` more on this page, or the next one. A page with nothing on it
     /// takes anything, so a line taller than a page is not pushed on for ever.
     fn room_for(&mut self, h: f32) {
-        let empty = self.pages.last().is_none_or(|p| p.items.is_empty());
-        if self.pages.is_empty() || (self.y + h > self.bottom() && !empty) {
+        if self.pages.is_empty() || (self.y + h > self.bottom() && !self.fresh()) {
             self.new_page();
         }
     }
@@ -244,22 +338,81 @@ pub fn lay_out(
     let margin = (settings.margin_mm * PT_PER_MM)
         .min(width / 3.0)
         .min(height / 3.0);
+    let (above, below) = settings.margins_mm();
+    let (above, below) = (
+        (above * PT_PER_MM).min(height / 3.0),
+        (below * PT_PER_MM).min(height / 3.0),
+    );
     let mut pen = Pen {
+        root,
         settings: &settings,
         fonts,
+        base,
+        picture_size,
         width,
         height,
-        margin,
-        y: margin,
+        left: margin,
+        right: width - margin,
+        text_width: width - 2.0 * margin,
+        tops: [above; 2],
+        bottom: height - below,
+        y: above,
+        trail: 0.0,
         pages: Vec::new(),
         current: Vec::new(),
+        strip: false,
+        cuts: Vec::new(),
+        paper: PAPER,
+        numbers: None,
     };
+    let running = Running::find(root);
+    // A header that needs more room than the margin pushes the text down, a footer
+    // up, but the text keeps the most of the page.
+    let gap = settings.font_size_pt * 0.6;
+    for (i, top) in pen.tops.into_iter().enumerate() {
+        let h = running
+            .lay(&mut pen, styles::PAGE_HEADER, i == 0, (88, 88))
+            .1;
+        let needs = if h > 0.0 {
+            EDGE.min(above / 2.0) + h + gap
+        } else {
+            0.0
+        };
+        pen.tops[i] = top.max(needs).min(height * 0.4);
+    }
+    let h = running
+        .lay(&mut pen, styles::PAGE_FOOTER, false, (88, 88))
+        .1;
+    if h > 0.0 {
+        let needs = EDGE.min(below / 2.0) + h + gap;
+        pen.bottom = (height - below.max(needs)).max(height * 0.6);
+    }
+    pen.y = pen.tops[0];
     for para in doc::flow(root) {
-        pen.current = para.path.clone();
-        paragraph(&mut pen, &para, base, picture_size);
+        block(&mut pen, &para);
     }
     if pen.pages.is_empty() {
         pen.new_page();
+    }
+    let count = pen.pages.len();
+    for n in 0..count {
+        // A cover is a picture of a whole page: nothing goes over its edges.
+        if pen.pages[n].items.iter().any(|i| covers(i, width, height)) {
+            continue;
+        }
+        let (mut items, _) = running.lay(&mut pen, styles::PAGE_HEADER, n == 0, (n + 1, count));
+        let edge = EDGE.min(above / 2.0);
+        items.iter_mut().for_each(|i| i.shift(edge));
+        let (mut foot, h) = running.lay(&mut pen, styles::PAGE_FOOTER, n == 0, (n + 1, count));
+        let edge = height - EDGE.min(below / 2.0) - h;
+        foot.iter_mut().for_each(|i| i.shift(edge));
+        items.append(&mut foot);
+        items.append(&mut pen.pages[n].items);
+        // What stands on the page is behind the text.
+        let mut page = running.pinned(&pen, styles::PAGE_HEADER, n == 0);
+        page.append(&mut running.pinned(&pen, styles::PAGE_FOOTER, n == 0));
+        page.append(&mut items);
+        pen.pages[n].items = page;
     }
     Layout {
         width,
@@ -268,30 +421,405 @@ pub fn lay_out(
     }
 }
 
-fn paragraph(
-    pen: &mut Pen,
-    para: &doc::Flow,
-    base: &Path,
-    picture_size: &dyn Fn(&Path) -> Option<(u32, u32)>,
-) {
-    let block = &para.block;
+fn covers(item: &Item, width: f32, height: f32) -> bool {
+    matches!(item, Item::Image { w, h, .. } if *w >= width - 0.5 && *h >= height - 0.5)
+}
+
+impl Item {
+    fn shift(&mut self, dy: f32) {
+        match self {
+            Item::Text { y, .. } | Item::Rect { y, .. } | Item::Image { y, .. } => *y += dy,
+        }
+    }
+
+    /// Somewhere in the line it is on.
+    fn within(&self) -> f32 {
+        match self {
+            Item::Text { y, .. } => *y - 0.1,
+            Item::Rect { y, h, .. } | Item::Image { y, h, .. } => y + h / 2.0,
+        }
+    }
+}
+
+/// What a document has at the top and bottom of its pages: the place of each such
+/// node, whether it is a header or a footer, and whether it is the first page's.
+struct Running {
+    found: Vec<(usize, &'static str, bool)>,
+    /// The page's number by itself, from the header's setting: at the top or the
+    /// bottom, where across, and whether the first page has it.
+    number: Option<(&'static str, Align, bool)>,
+}
+
+impl Running {
+    fn find(root: &Node) -> Running {
+        let found = root
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| {
+                let block = Block::parse(&n.content);
+                let kind = if !block.is_running() {
+                    return None;
+                } else if block.has_class(styles::PAGE_HEADER) {
+                    styles::PAGE_HEADER
+                } else {
+                    styles::PAGE_FOOTER
+                };
+                Some((i, kind, block.has_class(styles::FIRST)))
+            })
+            .collect();
+        let value = doc::settings(root).get(doc::KEY_PAGE_NUMBER).to_lowercase();
+        let said = |word: &str| value.split_whitespace().any(|w| w == word);
+        let number = (!value.trim().is_empty()).then(|| {
+            let kind = if said("top") {
+                styles::PAGE_HEADER
+            } else {
+                styles::PAGE_FOOTER
+            };
+            let align = if said("left") {
+                Align::Left
+            } else if said("right") {
+                Align::Right
+            } else {
+                Align::Center
+            };
+            (kind, align, !said("not-first"))
+        });
+        Running { found, number }
+    }
+
+    /// The `kind` of a page as items from 0 down, and its height. The first page has
+    /// its own where there is one, even an empty one.
+    fn lay(
+        &self,
+        pen: &mut Pen,
+        kind: &str,
+        first: bool,
+        numbers: (usize, usize),
+    ) -> (Vec<Item>, f32) {
+        let of = |f: bool| self.found.iter().find(|r| r.1 == kind && r.2 == f);
+        let node = of(true).filter(|_| first).or_else(|| of(false));
+        let (left, right) = (pen.left, pen.right);
+        let mut strip = pen.strip(left, right, PAPER);
+        strip.numbers = Some(numbers);
+        let Some(&(at, ..)) = node else {
+            let Some((_, align, _)) = self.number.filter(|n| n.0 == kind && (n.2 || !first)) else {
+                return (Vec::new(), 0.0);
+            };
+            let mut number = Block {
+                inline: styles::PAGE_FIELD.to_owned(),
+                ..Block::default()
+            };
+            number.set_align(align);
+            let para = doc::Flow {
+                path: Vec::new(),
+                block: number,
+                depth: 0,
+                marker: None,
+            };
+            paragraph(&mut strip, &para);
+            let height = strip.used();
+            return (strip.pages.swap_remove(0).items, height);
+        };
+        let node = &strip.root.children[at];
+        for para in doc::flow_of(node, &[at], 0..node.children.len()) {
+            if styles::at(&para.block.classes).is_none() {
+                block(&mut strip, &para);
+            }
+        }
+        let height = strip.used();
+        (strip.pages.swap_remove(0).items, height)
+    }
+
+    /// The pictures of a page's `kind` that stand on the page itself.
+    fn pinned(&self, pen: &Pen, kind: &str, first: bool) -> Vec<Item> {
+        let of = |f: bool| self.found.iter().find(|r| r.1 == kind && r.2 == f);
+        let node = of(true).filter(|_| first).or_else(|| of(false));
+        let blocks = node.map_or(&[][..], |r| &pen.root.children[r.0].children);
+        blocks
+            .iter()
+            .filter_map(|n| {
+                let block = Block::parse(&n.content);
+                let (x, y, w) = styles::at(&block.classes)?;
+                let (src, alt) = block.picture()?;
+                let src = resolve(pen.base, &src);
+                let (pw, ph) = (pen.picture_size)(&src).unwrap_or((4, 3));
+                let w = w * PT_PER_MM;
+                Some(Item::Image {
+                    x: x * PT_PER_MM,
+                    y: y * PT_PER_MM,
+                    w,
+                    h: w * ph.max(1) as f32 / pw.max(1) as f32,
+                    src,
+                    alt,
+                })
+            })
+            .collect()
+    }
+}
+
+/// One entry of the document's flow: a paragraph, or a table's row.
+fn block(pen: &mut Pen, para: &doc::Flow) {
+    pen.current = para.path.clone();
+    if para.block.has_class(styles::PAGE_BREAK) && !pen.fresh() {
+        pen.new_page();
+    }
+    if let Some(mm) = styles::top_mm(&para.block.classes).filter(|_| !pen.strip) {
+        pen.room_for(0.0);
+        let at = mm * PT_PER_MM;
+        if at < pen.bottom() - pen.settings.font_size_pt * 2.0 {
+            pen.y = pen.y.max(at);
+        }
+    }
+    if para.block.is_row() {
+        row(pen, para);
+    } else {
+        paragraph(pen, para);
+    }
+}
+
+/// A cell laid out: its items from 0 down, and what the row needs to place it.
+struct Strip {
+    x: f32,
+    w: f32,
+    items: Vec<Item>,
+    cuts: Vec<f32>,
+    height: f32,
+    fill: Option<u32>,
+    plain: bool,
+    merged: bool,
+    /// The cell below goes on from this one.
+    goes_on: bool,
+    /// How much of it is on the pages before.
+    done: f32,
+}
+
+/// The edges a row's cells start at, in columns, and which are merged into the row
+/// above.
+fn merged_columns(node: Option<&Node>) -> Vec<usize> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for cell in node.map(|n| n.children.as_slice()).unwrap_or_default() {
+        let block = Block::parse(&cell.content);
+        if block.has_class(styles::MERGED) {
+            out.push(at);
+        }
+        at += styles::span(&block.classes);
+    }
+    out
+}
+
+/// A table's row: its cells side by side, as high as the highest.
+fn row(pen: &mut Pen, para: &doc::Flow) {
+    let Some(node) = doc::node_at(pen.root, &para.path) else {
+        return;
+    };
+    let (last, above) = para.path.split_last().expect("a path is never empty");
+    let next = doc::node_at(pen.root, above)
+        .and_then(|p| p.children.get(last + 1))
+        .filter(|n| Block::parse(&n.content).is_row());
+    let below = merged_columns(next);
+    let classes = &para.block.classes;
+    let cells: Vec<Block> = node
+        .children
+        .iter()
+        .map(|c| Block::parse(&c.content))
+        .collect();
+    let count: usize = cells.iter().map(|c| styles::span(&c.classes)).sum();
+    let widths = styles::columns(classes, count);
+    let avail = pen.right - pen.left;
+    let total: f32 = widths.iter().sum::<f32>() * avail;
+    let mut x = pen.left
+        + match styles::align_of(classes) {
+            Align::Left => 0.0,
+            Align::Center => (avail - total).max(0.0) / 2.0,
+            Align::Right => (avail - total).max(0.0),
+        };
+    let mut column = 0;
+    let mut strips = Vec::new();
+    let mut said = String::new();
+    for (i, cell) in cells.iter().enumerate() {
+        let span = styles::span(&cell.classes);
+        let w: f32 = widths.iter().skip(column).take(span).sum::<f32>() * avail;
+        let fill = styles::fill(&cell.classes);
+        let plain = para.block.has_class(styles::PLAIN) || cell.has_class(styles::PLAIN);
+        // With no lines round them, the text of a first cell starts where the
+        // paragraphs above it do.
+        let pad = if plain && fill.is_none() {
+            0.0
+        } else {
+            CELL_PAD.0
+        };
+        let mut strip = pen.strip(
+            x + pad,
+            x + w - CELL_PAD.0.min(w / 4.0),
+            fill.unwrap_or(pen.paper),
+        );
+        for inner in doc::flow_of(node, &para.path, i..i + 1) {
+            block(&mut strip, &inner);
+        }
+        let height = strip.used();
+        let page = strip.pages.swap_remove(0);
+        if !page.text.is_empty() {
+            said.push_str(&page.text);
+            said.push(' ');
+        }
+        strips.push(Strip {
+            x,
+            w,
+            items: page.items,
+            cuts: strip.cuts,
+            height,
+            fill,
+            plain,
+            merged: cell.has_class(styles::MERGED),
+            goes_on: below.contains(&column),
+            done: 0.0,
+        });
+        x += w;
+        column += span;
+    }
+    pen.room_for(0.0);
+    let line = pen.settings.font_size_pt * pen.settings.line_height;
+    let mut first = true;
+    loop {
+        let rest = strips
+            .iter()
+            .map(|s| s.height - s.done)
+            .fold(if first { line } else { 0.0 }, f32::max);
+        let left = pen.bottom() - pen.y;
+        let whole = rest + 2.0 * CELL_PAD.1;
+        if whole <= left {
+            for s in &mut strips {
+                s.place(pen, s.height + 1.0, whole, first, true);
+            }
+            pen.y += whole;
+            break;
+        }
+        // A short row is not worth cutting, and a page's last line or two is no
+        // place to start a long one.
+        let page = pen.bottom() - pen.top();
+        if !pen.fresh() && (whole < page / 4.0 || left < 3.0 * line) {
+            pen.new_page();
+            continue;
+        }
+        let room = left - 2.0 * CELL_PAD.1;
+        let to: Vec<f32> = strips
+            .iter()
+            .map(|s| {
+                s.cuts
+                    .iter()
+                    .copied()
+                    .filter(|c| *c > s.done && *c <= s.done + room)
+                    .fold(s.done, f32::max)
+            })
+            .collect();
+        let moves = strips.iter().zip(&to).any(|(s, to)| *to > s.done);
+        if !moves && !pen.fresh() {
+            pen.new_page();
+            continue;
+        }
+        for (s, to) in strips.iter_mut().zip(to) {
+            // Nothing on a page of its own can be cut: it goes over the edge.
+            let to = if moves { to } else { s.height + 1.0 };
+            s.place(pen, to, left, first, !moves);
+        }
+        pen.y += left;
+        first = false;
+        if !moves {
+            break;
+        }
+        pen.new_page();
+    }
+    let end = pen.y;
+    pen.cuts.push(end);
+    pen.say(&said);
+    pen.trail = 0.0;
+    if next.is_none() {
+        pen.trail = line * 0.4;
+        pen.y += pen.trail;
+    }
+}
+
+impl Strip {
+    /// Put what is between `done` and `to` on the page, in a box `h` high.
+    fn place(&mut self, pen: &mut Pen, to: f32, h: f32, first: bool, last: bool) {
+        let y = pen.y;
+        let mut rect = |x: f32, y: f32, w: f32, h: f32, color: u32| {
+            pen.page().items.push(Item::Rect { x, y, w, h, color });
+        };
+        if let Some(fill) = self.fill {
+            rect(self.x, y, self.w, h, fill);
+        }
+        if !self.plain {
+            let (x, w) = (self.x, self.w);
+            let half = LINE_WIDTH / 2.0;
+            rect(x - half, y, LINE_WIDTH, h, LINE_COLOR);
+            rect(x + w - half, y, LINE_WIDTH, h, LINE_COLOR);
+            if !(first && self.merged) {
+                rect(x - half, y - half, w + LINE_WIDTH, LINE_WIDTH, LINE_COLOR);
+            }
+            if !(last && self.goes_on) {
+                rect(
+                    x - half,
+                    y + h - half,
+                    w + LINE_WIDTH,
+                    LINE_WIDTH,
+                    LINE_COLOR,
+                );
+            }
+        }
+        let (from, dy) = (self.done, y + CELL_PAD.1 - self.done);
+        let (now, later): (Vec<Item>, Vec<Item>) = std::mem::take(&mut self.items)
+            .into_iter()
+            .partition(|i| i.within() <= to);
+        debug_assert!(from <= to);
+        for mut item in now {
+            item.shift(dy);
+            pen.page().items.push(item);
+        }
+        self.items = later;
+        self.done = to.min(self.height);
+    }
+}
+
+fn paragraph(pen: &mut Pen, para: &doc::Flow) {
+    let mut block = para.block.clone();
+    if let Some((page, pages)) = pen.numbers {
+        block.inline = block
+            .inline
+            .replace(styles::PAGE_FIELD, &page.to_string())
+            .replace(styles::PAGES_FIELD, &pages.to_string());
+    }
     let style = block.style();
     let base_size = pen.settings.font_size_pt;
-    let size = base_size * style.size;
+    let mut look = pen.settings.resolve(style);
+    if para.depth > 0 && *style == styles::NORMAL {
+        let list = pen.settings.look(styles::LIST_LOOK);
+        look.after = list.after_pt.unwrap_or(look.after);
+        look.before = list.before_pt.unwrap_or(look.before);
+    }
+    if pen.strip {
+        look.before = look.before.min(look.size * 0.25);
+        look.after = look.after.min(look.size * 0.25);
+    }
+    let size = look.size;
     let family = if style.heading {
         pen.settings.heading_family().to_owned()
     } else {
         pen.settings.font.clone()
     };
+    let family = pen.fonts.drawn_in(&family);
     let indent_step = base_size * 1.8;
-    let left = pen.margin + style.indent * base_size + para.depth as f32 * indent_step;
-    let right = pen.width - pen.margin - style.indent * base_size;
-    if block.has_class(styles::PAGE_BREAK) && pen.pages.last().is_some_and(|p| !p.items.is_empty())
-    {
-        pen.new_page();
+    let left = pen.left + look.indent + para.depth as f32 * indent_step;
+    let right = pen.right - look.indent;
+    if pen.y > pen.top() {
+        pen.y += look.before;
     }
-    if pen.y > pen.margin {
-        pen.y += style.before * size;
+    // A heading stays with the text it is above.
+    if style.heading && !pen.strip && !block.inline.is_empty() {
+        let line = base_size * pen.settings.line_height;
+        pen.room_for(size * pen.settings.line_height + look.after + 2.0 * line);
     }
     let set = Setting {
         family: &family,
@@ -302,8 +830,9 @@ fn paragraph(
         align: styles::align_of(&block.classes),
     };
     let base_style = RunStyle {
-        bold: style.bold,
-        italic: style.italic,
+        bold: look.bold,
+        italic: look.italic,
+        color: look.color,
         ..RunStyle::default()
     };
     let mut parts = pieces(&block.inline, base_style);
@@ -326,12 +855,32 @@ fn paragraph(
                 } else {
                     styles::picture_width(&[])
                 };
-                picture(pen, &set, base, &src, &alt, share, picture_size);
+                if block.has_class(styles::BACKGROUND) && !pen.strip {
+                    background(pen, &src, &alt);
+                    return;
+                }
+                picture(pen, &set, &src, &alt, share);
                 marker = None;
             }
         }
     }
-    pen.y += style.after * size;
+    pen.y += look.after;
+    pen.trail = look.after;
+}
+
+/// A picture behind everything on the page, which takes no room on it.
+fn background(pen: &mut Pen, src: &str, alt: &str) {
+    pen.room_for(0.0);
+    let item = Item::Image {
+        x: 0.0,
+        y: 0.0,
+        w: pen.width,
+        h: pen.height,
+        src: resolve(pen.base, src),
+        alt: alt.to_owned(),
+    };
+    pen.page().items.insert(0, item);
+    pen.say(alt);
 }
 
 /// `runs` broken into lines of `set`, laid down the page. `marker` goes before the
@@ -376,7 +925,7 @@ fn text_lines(pen: &mut Pen, set: &Setting, runs: &[Run], marker: Option<String>
                 bold: false,
                 italic: false,
                 underline: false,
-                color: TEXT_COLOR,
+                color: pen.ink(None),
                 text: m.clone(),
             };
             pen.page().items.push(item);
@@ -395,6 +944,11 @@ fn text_lines(pen: &mut Pen, set: &Setting, runs: &[Run], marker: Option<String>
             }
             said.push_str(&frag.text);
             if !frag.text.trim().is_empty() {
+                // A highlight is light, whatever is behind the paragraph.
+                let color = match frag.style.background {
+                    Some(_) => frag.style.color.unwrap_or(TEXT_COLOR),
+                    None => pen.ink(frag.style.color),
+                };
                 pen.page().items.push(Item::Text {
                     x,
                     y: baseline,
@@ -403,7 +957,7 @@ fn text_lines(pen: &mut Pen, set: &Setting, runs: &[Run], marker: Option<String>
                     bold: frag.style.bold,
                     italic: frag.style.italic,
                     underline: frag.style.underline,
-                    color: frag.style.color.unwrap_or(TEXT_COLOR),
+                    color,
                     text: frag.text,
                 });
             }
@@ -411,6 +965,9 @@ fn text_lines(pen: &mut Pen, set: &Setting, runs: &[Run], marker: Option<String>
         }
         pen.say(&said);
         pen.y = top + set.line_h;
+        if pen.strip {
+            pen.cuts.push(top + set.line_h);
+        }
     }
 }
 
@@ -430,6 +987,12 @@ fn break_lines(fonts: &mut FontSet, set: &Setting, runs: &[Run]) -> Vec<Line> {
             }
             let mut rest = part;
             while !rest.is_empty() {
+                if let Some(after) = rest.strip_prefix(TAB) {
+                    words.push(vec![(TAB.to_owned(), run.style)]);
+                    words.push(Vec::new());
+                    rest = after;
+                    continue;
+                }
                 let cut = rest.find(' ').map_or(rest.len(), |at| at + 1);
                 let (piece, after) = rest.split_at(cut);
                 words
@@ -448,12 +1011,33 @@ fn break_lines(fonts: &mut FontSet, set: &Setting, runs: &[Run]) -> Vec<Line> {
             lines.push(Line::default());
             continue;
         }
+        if word.len() == 1 && word[0].0 == TAB {
+            let line = lines.last_mut().expect("a line");
+            let next = ((line.width + set.size * 0.2) / TAB_STOP).floor() * TAB_STOP + TAB_STOP;
+            let frag = Frag {
+                width: (next.min(max) - line.width).max(0.0),
+                text: TAB.to_owned(),
+                style: RunStyle {
+                    // Room is not underlined text.
+                    underline: false,
+                    ..word[0].1
+                },
+                tab: true,
+            };
+            push_frag(line, frag);
+            continue;
+        }
         let measured: Vec<Frag> = word
             .into_iter()
             .map(|(text, style)| {
                 let face = fonts.face(set.family, style.bold, style.italic);
                 let width = fonts::width(&face, &text, set.size);
-                Frag { text, style, width }
+                Frag {
+                    text,
+                    style,
+                    width,
+                    tab: false,
+                }
             })
             .collect();
         // Its width without the space it ends in, which may hang past the edge.
@@ -488,6 +1072,7 @@ fn break_lines(fonts: &mut FontSet, set: &Setting, runs: &[Run]) -> Vec<Line> {
                             text: ch.to_string(),
                             style: frag.style,
                             width: w,
+                            tab: false,
                         },
                     );
                 }
@@ -500,9 +1085,12 @@ fn break_lines(fonts: &mut FontSet, set: &Setting, runs: &[Run]) -> Vec<Line> {
         }
     }
     for line in &mut lines {
+        while line.frags.len() > 1 && line.frags.last().is_some_and(|f| f.text.trim().is_empty()) {
+            line.width -= line.frags.pop().map_or(0.0, |f| f.width);
+        }
         // The space a line ends in takes no room: it would push a centred or
         // right-aligned line off its place.
-        if let Some(last) = line.frags.last_mut() {
+        if let Some(last) = line.frags.last_mut().filter(|f| !f.tab) {
             let trimmed = last.text.trim_end_matches(' ').len();
             if trimmed < last.text.len() {
                 let face = fonts.face(set.family, last.style.bold, last.style.italic);
@@ -522,6 +1110,8 @@ fn push_frag(line: &mut Line, frag: Frag) {
     line.width += frag.width;
     if let Some(last) = line.frags.last_mut()
         && last.style == frag.style
+        && !last.tab
+        && !frag.tab
     {
         last.text.push_str(&frag.text);
         last.width += frag.width;
@@ -532,21 +1122,22 @@ fn push_frag(line: &mut Line, frag: Frag) {
 
 /// A picture `share` of the text's width, as tall as its shape makes it, no taller
 /// than a page's text.
-fn picture(
-    pen: &mut Pen,
-    set: &Setting,
-    base: &Path,
-    src: &str,
-    alt: &str,
-    share: f32,
-    picture_size: &dyn Fn(&Path) -> Option<(u32, u32)>,
-) {
-    let path = resolve(base, src);
+fn picture(pen: &mut Pen, set: &Setting, src: &str, alt: &str, share: f32) {
+    let path = resolve(pen.base, src);
     let avail = set.right - set.left;
-    let mut w = avail * share;
-    let (pw, ph) = picture_size(&path).unwrap_or((4, 3));
+    // In a cell too, a picture is as wide as it is elsewhere, or as the cell.
+    let mut w = if pen.strip {
+        (pen.text_width * share).min(avail)
+    } else {
+        avail * share
+    };
+    let (pw, ph) = (pen.picture_size)(&path).unwrap_or((4, 3));
     let mut h = w * ph.max(1) as f32 / pw.max(1) as f32;
-    let most = pen.bottom() - pen.margin;
+    let most = if pen.strip {
+        pen.height * 0.5
+    } else {
+        pen.bottom() - pen.top()
+    };
     if h > most {
         w *= most / h;
         h = most;
@@ -569,6 +1160,8 @@ fn picture(
     });
     pen.say(alt);
     pen.y = y + h + set.size * 0.3;
+    let end = pen.y;
+    pen.cuts.push(end);
 }
 
 /// A picture's `src` as a path: as it is when absolute, else from the document's
@@ -864,5 +1457,151 @@ mod tests {
         let l = lay(&Node::branch("", vec![]));
         assert_eq!(l.pages.len(), 1);
         assert!(l.pages[0].items.is_empty());
+    }
+
+    /// A row of cells of one paragraph each.
+    fn row_of(classes: &str, cells: &[&str]) -> Node {
+        Node::branch(
+            format!("<div class=\"row {classes}\"></div>"),
+            cells.iter().map(|c| Node::new(*c)).collect(),
+        )
+    }
+
+    /// Where `text` is, as its page, x and y.
+    fn at(l: &Layout, text: &str) -> (usize, f32, f32) {
+        l.pages
+            .iter()
+            .enumerate()
+            .find_map(|(n, p)| {
+                p.items.iter().find_map(|i| match i {
+                    Item::Text { text: t, x, y, .. } if t.trim() == text => Some((n, *x, *y)),
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(|| panic!("no {text:?}"))
+    }
+
+    #[test]
+    fn a_table_row_has_its_cells_side_by_side_with_lines_round_them() {
+        let mut root = doc(&["<p>above</p>"]);
+        root.children
+            .push(row_of("cols-25-75", &["<p>a</p>", "<p>b</p>"]));
+        root.children.push(Node::new("<p>below</p>"));
+        let l = lay(&root);
+        let (above, a, b, below) = (at(&l, "above"), at(&l, "a"), at(&l, "b"), at(&l, "below"));
+        assert_eq!(a.2, b.2);
+        assert!(above.2 < a.2 && a.2 < below.2);
+        let text = l.width - 2.0 * above.1;
+        assert!((b.1 - a.1 - text * 0.25).abs() < 0.5, "{a:?} {b:?}");
+        let lines = |l: &Layout| {
+            let thin = |i: &&Item| matches!(i, Item::Rect { w, h, .. } if w.min(*h) < 2.0);
+            l.pages[0].items.iter().filter(thin).count()
+        };
+        assert!(lines(&l) >= 6);
+        // With `plain` there are none, and the text starts where the paragraphs do.
+        root.children[2].content = r#"<div class="row cols-25-75 plain"></div>"#.to_owned();
+        let l = lay(&root);
+        assert_eq!(lines(&l), 0);
+        assert_eq!(at(&l, "a").1, above.1);
+    }
+
+    #[test]
+    fn a_long_row_goes_on_on_the_next_page_and_loses_nothing() {
+        let words: Vec<String> = (0..4000).map(|i| format!("w{i}")).collect();
+        let mut root = doc(&["<p>above</p>"]);
+        let long = format!("<p>{}</p>", words.join(" "));
+        root.children
+            .push(row_of("cols-50-50", &[&long, "<p>short</p>"]));
+        root.children.push(Node::new("<p>below</p>"));
+        let l = lay(&root);
+        assert!(l.pages.len() > 1);
+        let all: Vec<String> = l.pages.iter().flat_map(texts).collect();
+        let all = all.join(" ");
+        let seen: std::collections::HashSet<&str> = all.split_whitespace().collect();
+        assert!(words.iter().all(|w| seen.contains(w.as_str())));
+        assert_eq!(at(&l, "below").0, l.pages.len() - 1);
+        for page in &l.pages {
+            for item in &page.items {
+                if let Item::Text { y, .. } = item {
+                    assert!(*y < l.height, "{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_can_start_a_page() {
+        let mut root = doc(&["<p>above</p>"]);
+        root.children
+            .push(row_of("cols-50-50 pagebreak", &["<p>a</p>", "<p>b</p>"]));
+        let l = lay(&root);
+        assert_eq!(l.pages.len(), 2);
+        assert_eq!(at(&l, "a").0, 1);
+    }
+
+    #[test]
+    fn every_page_has_its_header_and_footer_with_its_number() {
+        let mut root = doc(&["<p>one</p>", r#"<p class="pagebreak">two</p>"#]);
+        let running = |classes: &str, text: &str| {
+            Node::branch(
+                format!("<div class=\"{classes}\"></div>"),
+                vec![Node::new(format!("<p>{text}</p>"))],
+            )
+        };
+        root.children
+            .insert(1, running("page-header first", "cover"));
+        root.children.insert(2, running("page-header", "top"));
+        root.children
+            .insert(3, running("page-footer", "{page} of {pages}"));
+        let l = lay(&root);
+        assert_eq!(l.pages.len(), 2);
+        assert!(at(&l, "cover").2 < at(&l, "one").2);
+        assert_eq!(at(&l, "top").0, 1);
+        let foot = |n: usize| texts(&l.pages[n]).join("").replace(' ', "");
+        assert!(foot(0).contains("1of2"), "{}", foot(0));
+        assert!(foot(1).contains("2of2"), "{}", foot(1));
+        assert!(at(&l, "one").2 < l.height / 2.0);
+    }
+
+    #[test]
+    fn a_picture_that_stands_on_the_page_takes_no_room() {
+        let mut root = doc(&["<p>text</p>"]);
+        let without = at(&lay(&root), "text");
+        root.children.insert(
+            1,
+            Node::branch(
+                r#"<div class="page-footer"></div>"#,
+                vec![Node::new(
+                    r#"<div class="picture full at-10-200-190"><img src="a.png" alt=""></div>"#,
+                )],
+            ),
+        );
+        let l = lay(&root);
+        assert_eq!(at(&l, "text"), without);
+        let Item::Image { x, y, w, .. } = &l.pages[0].items[0] else {
+            panic!("the picture is first: {:?}", l.pages[0].items);
+        };
+        let mm = |pt: f32| (pt / PT_PER_MM).round();
+        assert_eq!((mm(*x), mm(*y), mm(*w)), (10.0, 200.0, 190.0));
+    }
+
+    #[test]
+    fn a_header_can_give_a_style_its_own_look() {
+        let mut root = doc(&["<h1>Head</h1>", "<p>text</p>"]);
+        let mut settings = Settings::default();
+        settings.set_other("heading1", "14pt regular #1c6c73".to_owned());
+        root.children[0] = settings.to_header();
+        let l = lay(&root);
+        let found = l.pages[0].items.iter().find_map(|i| match i {
+            Item::Text {
+                text,
+                size,
+                bold,
+                color,
+                ..
+            } if text == "Head" => Some((*size, *bold, *color)),
+            _ => None,
+        });
+        assert_eq!(found, Some((14.0, false, 0x1C6C73FF)));
     }
 }

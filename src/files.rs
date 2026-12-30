@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-/// The files the word processor opens: its own `.ff`, and the office formats it
-/// reads without writing them, Word's and OpenOffice's.
+/// The files the word processor opens: its own `.ff`, and the formats it reads
+/// without writing them, Word's, OpenOffice's and PDF.
 pub const OWN_EXTENSION: &str = "ff";
-pub const OFFICE_EXTENSIONS: [&str; 2] = ["docx", "odt"];
+pub const READ_ONLY_EXTENSIONS: [&str; 3] = ["docx", "odt", "pdf"];
 
 /// The pictures a document can hold.
 pub const PICTURE_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
@@ -32,13 +32,13 @@ pub fn is_own(name: &str) -> bool {
     extension(name).as_deref() == Some(OWN_EXTENSION)
 }
 
-/// A `.docx` or `.odt` file, by its name.
-pub fn is_office(name: &str) -> bool {
-    extension(name).is_some_and(|e| OFFICE_EXTENSIONS.contains(&e.as_str()))
+/// A `.docx`, `.odt` or `.pdf` file, by its name.
+pub fn is_read_only(name: &str) -> bool {
+    extension(name).is_some_and(|e| READ_ONLY_EXTENSIONS.contains(&e.as_str()))
 }
 
 pub fn is_document(name: &str) -> bool {
-    is_own(name) || is_office(name)
+    is_own(name) || is_read_only(name)
 }
 
 /// A picture the page can show, by its name.
@@ -170,6 +170,7 @@ mod tests {
             ".hidden.ff",
             "c.odt",
             "d.xlsx",
+            "e.PDF",
         ] {
             std::fs::write(p.join(f), b"").unwrap();
         }
@@ -190,6 +191,7 @@ mod tests {
                 ("b9.FF".into(), false),
                 ("b10.ff".into(), false),
                 ("c.odt".into(), false),
+                ("e.PDF".into(), false),
             ]
         );
     }

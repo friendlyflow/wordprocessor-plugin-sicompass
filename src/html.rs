@@ -20,22 +20,142 @@ pub fn write(root: &Node, title: &str) -> String {
     let settings = doc::settings(root);
     let mut body = String::new();
     let skip = usize::from(doc::has_header(root));
-    for child in root.children.iter().skip(skip) {
-        paragraph(child, 0, &mut body);
-    }
+    let (running, text): (Vec<&Node>, Vec<&Node>) = root
+        .children
+        .iter()
+        .skip(skip)
+        .partition(|n| Block::parse(&n.content).is_running());
+    // A web page is one page: it has what every page has at its top and bottom, or
+    // what only the first has.
+    let once = |side: &str, out: &mut String| {
+        let of = |first: bool| {
+            running.iter().find(|n| {
+                let b = Block::parse(&n.content);
+                b.has_class(side) && b.has_class(styles::FIRST) == first
+            })
+        };
+        if let Some(node) = of(false).or_else(|| of(true)) {
+            blocks(&unnumbered(node).children, 0, out);
+        }
+    };
+    once(styles::PAGE_HEADER, &mut body);
+    blocks(text, 0, &mut body);
+    once(styles::PAGE_FOOTER, &mut body);
     format!(
         "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <meta name=\"generator\" content=\"sicompass word processor\">\n\
          <title>{}</title>\n<style>\n{}</style>\n</head>\n<body>\n{body}</body>\n</html>\n",
         escape(title),
-        style_sheet(&settings),
+        style_sheet(&settings, &body),
     )
+}
+
+/// `node` with the paragraphs that say a page's number empty: there are no pages here.
+fn unnumbered(node: &Node) -> Node {
+    let mut node = node.clone();
+    let numbered = |s: &str| s.contains(styles::PAGE_FIELD) || s.contains(styles::PAGES_FIELD);
+    if numbered(&node.content) {
+        let mut block = Block::parse(&node.content);
+        block.inline.clear();
+        node.content = block.to_content();
+    }
+    node.children = node.children.iter().map(unnumbered).collect();
+    node
+}
+
+/// Blocks one after another, table rows together as a table.
+fn blocks<'a>(nodes: impl IntoIterator<Item = &'a Node>, depth: usize, out: &mut String) {
+    // The columns of the table that is open.
+    let mut table: Option<Vec<f32>> = None;
+    for node in nodes {
+        let block = Block::parse(&node.content);
+        let columns = block.is_row().then(|| {
+            let spans = node.children.iter();
+            let count = spans.map(|c| styles::span(&Block::parse(&c.content).classes));
+            styles::columns(&block.classes, count.sum())
+        });
+        if table.is_some() && table != columns {
+            out.push_str("</table>\n");
+            table = None;
+        }
+        let Some(columns) = columns else {
+            paragraph(node, depth, out);
+            continue;
+        };
+        if table.is_none() {
+            let mut classes = vec!["table".to_owned()];
+            classes.extend(
+                block
+                    .classes
+                    .iter()
+                    .filter(|c| matches!(c.as_str(), "center" | "right" | styles::PAGE_BREAK))
+                    .cloned(),
+            );
+            let total: f32 = columns.iter().sum();
+            out.push_str(&format!(
+                "<table class=\"{}\" style=\"width: {}%\">\n<colgroup>",
+                classes.join(" "),
+                number(total * 100.0)
+            ));
+            for share in &columns {
+                let share = number(share / total * 100.0);
+                out.push_str(&format!("<col style=\"width: {share}%\">"));
+            }
+            out.push_str("</colgroup>\n");
+        }
+        out.push_str("<tr>\n");
+        for cell in &node.children {
+            table_cell(cell, block.has_class(styles::PLAIN), depth, out);
+        }
+        out.push_str("</tr>\n");
+        table = Some(columns);
+    }
+    if table.is_some() {
+        out.push_str("</table>\n");
+    }
+}
+
+fn table_cell(node: &Node, plain: bool, depth: usize, out: &mut String) {
+    let block = Block::parse(&node.content);
+    out.push_str("<td");
+    let span = styles::span(&block.classes);
+    if span > 1 {
+        out.push_str(&format!(" colspan=\"{span}\""));
+    }
+    let classes: Vec<&str> = [
+        (plain || block.has_class(styles::PLAIN), styles::PLAIN),
+        (block.has_class(styles::MERGED), styles::MERGED),
+    ]
+    .into_iter()
+    .filter_map(|(on, class)| on.then_some(class))
+    .collect();
+    if !classes.is_empty() {
+        out.push_str(&format!(" class=\"{}\"", classes.join(" ")));
+    }
+    if let Some(fill) = styles::fill(&block.classes) {
+        out.push_str(&format!(
+            " style=\"background: {}; color: {}\"",
+            css_color(fill),
+            css_color(styles::ink_on(fill))
+        ));
+    }
+    out.push('>');
+    if block.is_cell() {
+        blocks(&node.children, depth, out);
+    } else {
+        paragraph(node, depth, out);
+    }
+    out.push_str("</td>\n");
 }
 
 /// A paragraph and its items, `depth` lists deep.
 fn paragraph(node: &Node, depth: usize, out: &mut String) {
     let block = Block::parse(&node.content);
+    if block.is_container() {
+        blocks(&node.children, depth, out);
+        return;
+    }
     out.push_str(&open_tag(&block.tag, &block.classes));
     out.push_str(&inline(&block.inline));
     out.push_str(&format!("</{}>\n", block.tag));
@@ -46,10 +166,14 @@ fn paragraph(node: &Node, depth: usize, out: &mut String) {
         ListKind::Numbers => ("ol", ["decimal", "lower-alpha", "lower-roman"][depth % 3]),
         ListKind::Bullets => ("ul", ["disc", "circle", "square"][depth % 3]),
     };
-    out.push_str(&format!("<{list} class=\"{class}\">\n"));
+    let start = match styles::start(&block.classes) {
+        1 => String::new(),
+        n => format!(" start=\"{n}\""),
+    };
+    out.push_str(&format!("<{list} class=\"{class}\"{start}>\n"));
     for child in &node.children {
         out.push_str("<li>");
-        paragraph(child, depth + 1, out);
+        blocks([child], depth + 1, out);
         out.push_str("</li>\n");
     }
     out.push_str(&format!("</{list}>\n"));
@@ -185,7 +309,7 @@ fn number(n: f32) -> String {
 
 /// The style sheet: the page and font from the header, and every style the word
 /// processor has, as the page on `d` lays them out.
-fn style_sheet(settings: &Settings) -> String {
+fn style_sheet(settings: &Settings, body: &str) -> String {
     let (w_mm, _) = settings.page_mm();
     let margin = settings.margin_mm;
     let mut css = String::new();
@@ -216,15 +340,19 @@ fn style_sheet(settings: &Settings) -> String {
             Some(class) => format!("{}.{class}", style.tag),
             None => style.tag.to_owned(),
         };
+        let look = settings.resolve(style);
         let mut rules = format!(
             "font-size: {}em; font-weight: {}; font-style: {}; margin: {}em {}rem {}em",
-            number(style.size),
-            if style.bold { "bold" } else { "normal" },
-            if style.italic { "italic" } else { "normal" },
-            number(style.before),
+            number(look.size / settings.font_size_pt),
+            if look.bold { "bold" } else { "normal" },
+            if look.italic { "italic" } else { "normal" },
+            number(look.before / look.size),
             number(style.indent),
-            number(style.after),
+            number(look.after / look.size),
         );
+        if let Some(color) = look.color {
+            rules.push_str(&format!("; color: {}", css_color(color)));
+        }
         if style.heading {
             rules.push_str(&format!(
                 "; font-family: {}",
@@ -273,6 +401,35 @@ fn style_sheet(settings: &Settings) -> String {
             others.concat(),
             number(share * 100.0)
         ));
+    }
+    // Pictures with a width of their own.
+    let mut widths: Vec<&str> = body
+        .split("<div class=\"picture")
+        .skip(1)
+        .filter_map(|tag| tag.split('"').next())
+        .flat_map(str::split_whitespace)
+        .filter(|c| c.starts_with(styles::WIDTH))
+        .collect();
+    widths.sort_unstable();
+    widths.dedup();
+    for class in widths {
+        let share = styles::picture_width(&[class.to_owned()]);
+        css.push_str(&format!(
+            ".picture.{class} img {{ width: {}% }}\n",
+            number(share * 100.0)
+        ));
+    }
+    if body.contains("<table") {
+        css.push_str(
+            "table { border-collapse: collapse; table-layout: fixed }\n\
+             table.center { margin-left: auto; margin-right: auto }\n\
+             table.right { margin-left: auto }\n\
+             td { border: 1px solid #808080; padding: 0.2em 0.4em; vertical-align: top; \
+             text-align: left }\n\
+             td.plain { border: none }\n\
+             td.merged { border-top: none }\n\
+             td > :last-child { margin-bottom: 0 }\n",
+        );
     }
     css.push_str(&format!(
         ".{} {{ break-before: page }}\n",
@@ -434,5 +591,44 @@ mod tests {
             "\"Evil  body  x\", serif"
         );
         assert_eq!(font_family("Fira Code"), "\"Fira Code\", monospace");
+    }
+
+    #[test]
+    fn rows_are_a_table_and_a_header_is_there_once() {
+        let row = |classes: &str, cells: Vec<Node>| {
+            Node::branch(format!("<div class=\"row {classes}\"></div>"), cells)
+        };
+        let root = doc(vec![
+            Node::branch(
+                r#"<div class="page-header"></div>"#,
+                vec![Node::new("<p>Report</p>"), Node::new("<p>page {page}</p>")],
+            ),
+            row(
+                "cols-30-70",
+                vec![Node::new(r#"<p class="span-2 fill-112233">wide</p>"#)],
+            ),
+            row(
+                "cols-30-70",
+                vec![
+                    Node::branch(
+                        r#"<div class="cell"></div>"#,
+                        vec![Node::new("<p>a</p>"), Node::new("<p>b</p>")],
+                    ),
+                    Node::new(r#"<p class="merged"></p>"#),
+                ],
+            ),
+            Node::new("<p>after</p>"),
+        ]);
+        let html = write(&root, "t");
+        let body = body(&html);
+        assert_eq!(body.matches("<table").count(), 1, "{body}");
+        assert_eq!(body.matches("<tr>").count(), 2);
+        assert!(body.contains(r#"<td colspan="2" style="background: #112233; color: #ffffff">"#));
+        assert!(body.contains("<td><p>a</p>\n<p>b</p>\n</td>"), "{body}");
+        assert!(body.contains(r#"<td class="merged">"#));
+        assert!(body.contains("</table>\n<p>after</p>"));
+        assert_eq!(body.matches("Report").count(), 1);
+        assert!(!body.contains("{page}"));
+        assert!(html.contains("border-collapse: collapse"));
     }
 }

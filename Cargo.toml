@@ -6,7 +6,7 @@ name = "wordprocessor-plugin"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
-description = "A word processor for sicompass: .ff documents as paragraphs, an A4 page on d, PDF and HTML export, Word and OpenOffice import, as a plugin"
+description = "A word processor for sicompass: .ff documents as paragraphs, an A4 page on d, PDF and HTML export, Word, OpenOffice and PDF import, as a plugin"
 repository = "https://github.com/friendlyflow/wordprocessor-plugin-sicompass"
 # A plugin ships as a signed release the sicompass Store installs, never on crates.io.
 publish = false
@@ -36,6 +36,10 @@ pdf-writer = "0.15"
 subsetter = "0.2"
 ttf-parser = "0.25"
 miniz_oxide = "0.9"
+# Reading PDF files: every letter with its place on the page. Pure Rust.
+pdf-extract = "0.12"
+# Drawing the pages of a PDF that have no text, scans and drawings. Pure Rust.
+hayro = "0.10.0"
 
 # Whether the user may write to a folder or file, asked before anything is
 # typed there, as the text editor asks.
@@ -52,8 +56,8 @@ lto = true
 strip = true
 codegen-units = 1
 
-# The debug build the app starts in development decodes pictures and subsets
-# fonts. Unoptimised, both are slow enough to hold the app up.
+# The debug build the app starts in development decodes pictures, subsets
+# fonts and draws PDF pages. Unoptimised, they are slow enough to hold the app up.
 [profile.dev.package."*"]
 opt-level = 2
 

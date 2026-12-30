@@ -28,6 +28,9 @@ use crate::localize;
 pub const PICTURE_SIDE: u32 = 1600;
 /// The most pictures a canvas takes (`canvas::MAX_SPRITES`).
 const MAX_PICTURES: usize = 256;
+/// The most bytes of pictures a canvas takes. They go to the app in one message, and
+/// one over `plugin_ipc::MAX_MESSAGE_BYTES` (64 MiB) ends the plugin.
+pub const PICTURE_BYTES: usize = 60 << 20;
 /// The paper.
 const PAPER: u32 = 0xFFFFFFFF;
 /// What stands where a picture could not be read.
@@ -69,6 +72,7 @@ impl PageView {
         let page = page.min(layout.pages.len().saturating_sub(1));
         let mut sprites = HashMap::new();
         let mut pending = Vec::new();
+        let mut room = PICTURE_BYTES;
         for item in layout.pages.iter().flat_map(|p| &p.items) {
             let Item::Image { src, .. } = item else {
                 continue;
@@ -79,6 +83,11 @@ impl PageView {
             let Some((width, height, pixels)) = load(src) else {
                 continue;
             };
+            // One there is no room for shows its description, as a missing one.
+            let Some(left) = room.checked_sub(pixels.len()) else {
+                continue;
+            };
+            room = left;
             let id = pending.len() as u16;
             sprites.insert(src.clone(), id);
             pending.push(Sprite {
@@ -380,6 +389,34 @@ mod tests {
         );
         assert_eq!(spec.sprites.len(), 1);
         assert!(v.spec().sprites.is_empty(), "sent only once");
+    }
+
+    #[test]
+    fn the_pictures_fit_one_message_to_the_app() {
+        let picture = |n: usize| Item::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            src: format!("/{n}.png").into(),
+            alt: "photo".into(),
+        };
+        let mut layout = layout();
+        layout.pages[0].items = (0..12).map(picture).collect();
+        let mut v = PageView::new(layout, 0, "doc".into(), &|p: &Path| {
+            (p != Path::new("/missing.png")).then(|| (1600, 1600, vec![0; 1600 * 1600 * 4]))
+        });
+        let sent: usize = v
+            .spec()
+            .sprites
+            .iter()
+            .map(|s| match &s.source {
+                SpriteSource::Rgba { pixels, .. } => pixels.len(),
+                SpriteSource::Asset(_) => 0,
+            })
+            .sum();
+        assert!(sent > PICTURE_BYTES / 2);
+        assert!(sent < sicompass_sdk::plugin_ipc::MAX_MESSAGE_BYTES as usize);
     }
 
     #[test]

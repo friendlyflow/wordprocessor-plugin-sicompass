@@ -1,13 +1,17 @@
-//! Reading Word (`.docx`) and OpenOffice (`.odt`) documents into a document tree
-//! ([`crate::doc`]). Only read: they are never written. See `read`.
+//! Reading Word (`.docx`), OpenOffice (`.odt`) and PDF documents into a document
+//! tree ([`crate::doc`]). Only read: they are never written. See `read`.
 //!
-//! Both formats are a zip of XML files. Each reader ([`docx`], [`odt`]) turns its
+//! The office formats are a zip of XML files, a PDF is letters at places on pages.
+//! Each reader ([`docx`], [`odt`], [`pdf`]) turns its
 //! document into [`Imported`]: the page settings and a flat run of paragraphs, a
 //! list item knowing its level. [`assemble`] then makes the tree, lists as children
 //! of the paragraph before them, the way the word processor keeps them.
 
 mod docx;
+mod floats;
+mod looks;
 mod odt;
+mod pdf;
 #[cfg(test)]
 mod tests;
 
@@ -23,14 +27,24 @@ use sicompass_sdk::tags;
 use zip::ZipArchive;
 
 use crate::doc::{self, Block, Settings};
-use crate::styles;
+use crate::styles::{self, Look};
 
-/// Read the office document at `path` into a document tree: a header with its
+use floats::{Body, Float, align, down_the_page, pin, shows};
+use looks::Measured;
+pub(crate) use pdf::PdfPages;
+
+/// Read the office document or PDF at `path` into a document tree: a header with its
 /// page settings, then its paragraphs, lists as children. Its pictures are written
 /// into the folder `pictures_to` (made when there is one), and named in the tree
 /// relative to the document's folder when `pictures_to` is inside it, else by their
 /// absolute path.
 pub fn read(path: &Path, pictures_to: &Path) -> Result<Node, String> {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+    {
+        return read_pdf(path, pictures_to).map(|(root, _)| root);
+    }
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|e| {
         format!(
@@ -53,6 +67,37 @@ pub fn read(path: &Path, pictures_to: &Path) -> Result<Node, String> {
     Ok(assemble(imported))
 }
 
+/// [`read`] for a PDF, with its pages as they look.
+pub(crate) fn read_pdf(path: &Path, pictures_to: &Path) -> Result<(Node, PdfPages), String> {
+    let (imported, pages) = pdf::read(path, &mut Pictures::new(path, pictures_to))?;
+    let root = assemble(imported);
+    let pages = pages.starting_with(&paragraph_paths(&root));
+    Ok((root, pages))
+}
+
+/// The node path of every paragraph that was read, in order: all but the header and
+/// the empty ones that [`assemble`] put in to hold a list.
+fn paragraph_paths(root: &Node) -> Vec<Vec<usize>> {
+    fn walk(node: &Node, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        for (i, child) in node.children.iter().enumerate() {
+            path.push(i);
+            if !doc::Block::parse(&child.content).inline.is_empty() {
+                out.push(path.clone());
+            }
+            walk(child, path, out);
+            path.pop();
+        }
+    }
+    let mut out = Vec::new();
+    for (i, child) in root.children.iter().enumerate().skip(1) {
+        if !doc::Block::parse(&child.content).inline.is_empty() {
+            out.push(vec![i]);
+        }
+        walk(child, &mut vec![i], &mut out);
+    }
+    out
+}
+
 /// A document as a reader found it: its settings and its paragraphs in order.
 #[derive(Debug, Default)]
 pub(crate) struct Imported {
@@ -60,52 +105,281 @@ pub(crate) struct Imported {
     pub paras: Vec<Para>,
 }
 
-/// One paragraph, and where it is in a list when it is an item of one.
-#[derive(Debug, Clone, PartialEq)]
+/// One block of a document: a paragraph, and where it is in a list when it is an item
+/// of one, or a container ([`Block::is_container`]) and the blocks in it.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Para {
     pub block: Block,
     pub list: Option<ListItem>,
+    pub children: Vec<Para>,
+    /// What its text looks like, for [`looks::settle`].
+    pub measured: Option<Measured>,
 }
 
-/// An item of a list: its level (0 for the outermost) and whether that level is
-/// numbered (else bulleted).
+impl Para {
+    pub fn new(block: Block, list: Option<ListItem>) -> Para {
+        Para {
+            block,
+            list,
+            ..Para::default()
+        }
+    }
+
+    pub fn holding(classes: Vec<String>, children: Vec<Para>) -> Para {
+        Para {
+            block: Block::container(classes),
+            children,
+            ..Para::default()
+        }
+    }
+}
+
+/// An item of a list: its level (0 for the outermost), whether that level is
+/// numbered (else bulleted), and its number when the document says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ListItem {
     pub level: usize,
     pub numbered: bool,
+    pub number: Option<usize>,
+}
+
+/// A cell of a table as a reader found it.
+#[derive(Debug, Default)]
+pub(crate) struct Cell {
+    pub paras: Vec<Para>,
+    pub span: usize,
+    pub fill: Option<u32>,
+    /// It goes on from the cell above.
+    pub merged: bool,
+    pub plain: bool,
+}
+
+/// A row of `cells` in columns as wide as `shares` of the text, `align` its class when
+/// the table is not on the left.
+pub(crate) fn row_of(cells: Vec<Cell>, shares: &[f32], plain: bool, align: Option<&str>) -> Para {
+    let mut classes = vec![styles::ROW.to_owned(), styles::columns_class(shares)];
+    if plain {
+        classes.push(styles::PLAIN.to_owned());
+    }
+    classes.extend(align.map(str::to_owned));
+    let cells = cells.into_iter().map(Cell::into_para).collect();
+    Para::holding(classes, cells)
+}
+
+impl Cell {
+    /// One plain paragraph is the cell itself, anything else is held in one.
+    fn into_para(self) -> Para {
+        let mut paras = self.paras;
+        for para in &mut paras {
+            para.block.remove_class(styles::PAGE_BREAK);
+        }
+        let alone = paras.is_empty()
+            || (paras.len() == 1 && paras[0].list.is_none() && paras[0].children.is_empty());
+        let mut para = if alone {
+            paras.pop().unwrap_or_default()
+        } else {
+            Para::holding(vec![styles::CELL.to_owned()], paras)
+        };
+        if self.span > 1 {
+            para.block
+                .add_class(&format!("{}{}", styles::SPAN, self.span));
+        }
+        if let Some(fill) = self.fill {
+            para.block
+                .add_class(&format!("{}{:06x}", styles::FILL, fill >> 8));
+        }
+        if self.merged {
+            para.block.add_class(styles::MERGED);
+        }
+        if self.plain {
+            para.block.add_class(styles::PLAIN);
+        }
+        para
+    }
+}
+
+/// One line of a page header or footer with something on its left, in its middle and
+/// on its right, as a row: the sides as wide as each other and as they need.
+pub(crate) fn line_of(texts: Vec<Para>) -> Para {
+    let count = texts.len();
+    let long = |p: Option<&Para>| p.map_or(0, |p| p.block.plain().chars().count()) as f32 + 1.0;
+    let mut shares = vec![1.0 / count.max(1) as f32; count];
+    if count == 3 {
+        let side = long(texts.first()).max(long(texts.last()));
+        let side = (side / (2.0 * side + long(texts.get(1)))).clamp(0.2, 0.4);
+        shares = vec![side, 1.0 - 2.0 * side, side];
+    } else if count == 2 {
+        let (a, b) = (long(texts.first()), long(texts.last()));
+        let first = (a / (a + b)).clamp(0.2, 0.8);
+        shares = vec![first, 1.0 - first];
+    }
+    let cells = texts
+        .into_iter()
+        .map(|p| Cell {
+            paras: vec![p],
+            ..Cell::default()
+        })
+        .collect();
+    row_of(cells, &shares, true, None)
+}
+
+/// The class of a header's paragraph in a frame of its own, taken out by [`framed`].
+pub(crate) const FRAMED: &str = "framed";
+
+/// Put what was in a frame on the right of the line after it.
+pub(crate) fn framed(paras: Vec<Para>) -> Vec<Para> {
+    let mut out: Vec<Para> = Vec::new();
+    let mut waiting: Option<Para> = None;
+    for mut para in paras {
+        if para.block.has_class(FRAMED) {
+            para.block.remove_class(FRAMED);
+            para.block.remove_class("center");
+            para.block.add_class("right");
+            out.extend(waiting.replace(para));
+            continue;
+        }
+        let Some(number) = waiting.take() else {
+            out.push(para);
+            continue;
+        };
+        let mut texts = if para.block.is_row() {
+            para.children
+        } else {
+            vec![para]
+        };
+        texts.retain(shows);
+        texts.push(number);
+        out.push(line_of(texts));
+    }
+    out.extend(waiting);
+    out
+}
+
+/// A line of a header or footer with tabs in it, as a row: what is on the left, in
+/// the middle and on the right.
+pub(crate) fn tabbed(paras: &mut Vec<Para>, cells: Vec<String>) {
+    let Some(last) = paras.pop() else {
+        return;
+    };
+    let mut texts = cells;
+    texts.push(last.block.inline.clone());
+    let count = texts.len().max(3);
+    let texts = (0..count)
+        .map(|i| {
+            let mut para = last.clone();
+            para.block.inline = texts.get(i).cloned().unwrap_or_default();
+            for class in ["center", "right"] {
+                para.block.remove_class(class);
+            }
+            if i > 0 && i + 1 == count {
+                para.block.add_class("right");
+            } else if i > 0 {
+                para.block.add_class("center");
+            }
+            para
+        })
+        .collect();
+    paras.push(line_of(texts));
+}
+
+/// The rows of a table read cell by cell. One cell with no line round it is no table:
+/// what is in it is.
+pub(crate) fn table_of(rows: Vec<Vec<Cell>>, shares: &[f32], align: Option<&str>) -> Vec<Para> {
+    let bare = |c: &Cell| c.plain && c.fill.is_none();
+    if rows.iter().all(|r| r.len() == 1 && bare(&r[0])) {
+        return rows.into_iter().flatten().flat_map(|c| c.paras).collect();
+    }
+    // A table that does not say how wide its columns are is as wide as the text.
+    let count = |r: &Vec<Cell>| r.iter().map(|c| c.span.max(1)).sum::<usize>();
+    let most = rows.iter().map(count).max().unwrap_or(1).max(1);
+    let even = vec![1.0 / most as f32; most];
+    let shares = if shares.is_empty() { &even } else { shares };
+    rows.into_iter()
+        .filter(|r| !r.is_empty())
+        .map(|mut row| {
+            // Said once, for the row, when it is so for all of it.
+            let plain = row.iter().all(|c| c.plain);
+            for cell in &mut row {
+                cell.plain &= !plain;
+            }
+            row_of(row, shares, plain, align)
+        })
+        .collect()
+}
+
+/// Put the pictures `behind` the page before the paragraphs on it, the first of which
+/// may start it.
+pub(crate) fn covers(paras: &mut [Para], behind: Vec<Para>, out: &mut Body) {
+    for (i, mut cover) in behind.into_iter().enumerate() {
+        let starts = paras
+            .first_mut()
+            .filter(|p| i == 0 && p.block.has_class(styles::PAGE_BREAK));
+        if let Some(first) = starts {
+            first.block.remove_class(styles::PAGE_BREAK);
+            cover.block.add_class(styles::PAGE_BREAK);
+        }
+        out.push(cover, 0.0);
+    }
+}
+
+/// Put note `n`'s number before its text, and set it small.
+pub(crate) fn number_note(paras: &mut [Para], n: usize) {
+    for (i, para) in paras.iter_mut().enumerate() {
+        if i == 0 {
+            let text = para.block.inline.trim_start().to_owned();
+            para.block.inline = format!("[{n}] {text}");
+        }
+        if *para.block.style() == styles::NORMAL {
+            para.block.add_class("small");
+        }
+        para.measured = None;
+    }
 }
 
 /// The tree of `imported`: the root, its header, then the paragraphs. A list's
 /// items are children of the paragraph before the list (an empty one when there is
 /// none, or it is a picture), a deeper level children of the item before it. The
-/// parent of numbered items has the class `numbers`.
-pub(crate) fn assemble(imported: Imported) -> Node {
+/// parent of numbered items has the class `numbers`, and `start-4` when the first of
+/// them is not 1.
+pub(crate) fn assemble(mut imported: Imported) -> Node {
+    looks::settle(&mut imported);
+    let mut children = vec![imported.settings.to_header()];
+    children.extend(assemble_blocks(imported.paras));
+    Node::branch("", children)
+}
+
+fn assemble_blocks(paras: Vec<Para>) -> Vec<Node> {
     let mut body: Vec<Node> = Vec::new();
     // owners[k]: the path (child positions in `body`) of the node the items of
     // level k go into. Empty outside a list.
     let mut owners: Vec<Vec<usize>> = Vec::new();
-    for para in imported.paras {
+    for para in paras {
         let content = para.block.to_content();
         let Some(item) = para.list else {
-            body.push(Node::new(content));
+            body.push(Node::branch(content, assemble_blocks(para.children)));
             owners.clear();
             continue;
         };
         let mut level = item.level;
         if owners.is_empty() {
-            let usable = body
-                .last()
-                .is_some_and(|last| !Block::parse(&last.content).is_picture());
+            let usable = body.last().is_some_and(|last| {
+                let block = Block::parse(&last.content);
+                !block.is_picture() && !block.is_container()
+            });
             if !usable {
                 body.push(Node::new(Block::default().to_content()));
             }
             owners.push(vec![body.len() - 1]);
             level = 0;
         } else if level == 0 {
-            // A list of the other kind straight after: a paragraph of its own.
+            // A list of the other kind straight after, or one that counts anew: a
+            // paragraph of its own.
             let owner = node_at(&mut body, &owners[0]);
-            let numbered = Block::parse(&owner.content).has_class(styles::NUMBERS);
-            if numbered != item.numbered && !owner.children.is_empty() {
+            let block = Block::parse(&owner.content);
+            let numbered = block.has_class(styles::NUMBERS);
+            let next = styles::start(&block.classes) + owner.children.len();
+            let anew = numbered && item.number.is_some_and(|n| n != next);
+            if (numbered != item.numbered || anew) && !owner.children.is_empty() {
                 body.push(Node::new(Block::default().to_content()));
                 owners = vec![vec![body.len() - 1]];
             }
@@ -117,6 +391,9 @@ pub(crate) fn assemble(imported: Imported) -> Node {
         if item.numbered && owner.children.is_empty() {
             let mut block = Block::parse(&owner.content);
             block.add_class(styles::NUMBERS);
+            if let Some(n) = item.number.filter(|n| *n > 1) {
+                block.add_class(&format!("{}{n}", styles::START));
+            }
             owner.content = block.to_content();
         }
         owner.children.push(Node::new(content));
@@ -124,9 +401,7 @@ pub(crate) fn assemble(imported: Imported) -> Node {
         path.push(owner.children.len() - 1);
         owners.push(path);
     }
-    let mut children = vec![imported.settings.to_header()];
-    children.extend(body);
-    Node::branch("", children)
+    body
 }
 
 fn node_at<'a>(body: &'a mut [Node], path: &[usize]) -> &'a mut Node {
@@ -259,6 +534,8 @@ pub(crate) struct TextProps {
     pub underline: Option<bool>,
     pub highlight: Option<bool>,
     pub color: Option<Option<&'static str>>,
+    /// The same colour as it is, `None` for one the reader leaves to the page.
+    pub rgb: Option<Option<u32>>,
     pub font: Option<String>,
     pub size_pt: Option<f32>,
 }
@@ -276,8 +553,21 @@ impl TextProps {
         take(&mut self.underline, &other.underline);
         take(&mut self.highlight, &other.highlight);
         take(&mut self.color, &other.color);
+        take(&mut self.rgb, &other.rgb);
         take(&mut self.font, &other.font);
         take(&mut self.size_pt, &other.size_pt);
+    }
+
+    /// How a style that the word processor has too is set.
+    pub fn look(&self) -> Look {
+        Look {
+            size_pt: self.size_pt,
+            bold: Some(self.bold.unwrap_or(false)),
+            italic: self.italic.filter(|i| *i),
+            color: self.rgb.flatten(),
+            before_pt: None,
+            after_pt: None,
+        }
     }
 
     /// `format` with these over it.
@@ -393,6 +683,15 @@ pub(crate) struct ParaBuilder {
     pub out: Vec<Para>,
     /// A page break came, so the next paragraph starts a new page.
     pub page_break: bool,
+    /// What its text looks like, the letters counted for each size and font.
+    pub measured: Measured,
+    text: Vec<(Option<f32>, Option<String>, usize)>,
+    bold: usize,
+    /// In a page header or footer, what comes before each tab: the left, the middle
+    /// and the right of the line.
+    pub cells: Option<Vec<String>>,
+    /// Pictures behind the page the paragraph is on.
+    pub behind: Vec<Para>,
 }
 
 impl ParaBuilder {
@@ -403,6 +702,67 @@ impl ParaBuilder {
             inline: Inline::default(),
             out: Vec::new(),
             page_break,
+            measured: Measured::default(),
+            text: Vec::new(),
+            bold: 0,
+            cells: None,
+            behind: Vec::new(),
+        }
+    }
+
+    /// `text` in `format`, which `props` say all of.
+    pub fn push(&mut self, format: &Format, props: &TextProps, text: &str) {
+        self.inline.push(format, text);
+        let letters = text.chars().filter(|c| !c.is_whitespace()).count();
+        if format.bold {
+            self.bold += letters;
+        }
+        self.text.push((props.size_pt, props.font.clone(), letters));
+    }
+
+    /// A tab, which a page header or footer uses to get to the middle and the right.
+    pub fn tab(&mut self, format: &Format) {
+        match &mut self.cells {
+            Some(cells) => {
+                let text = self.inline.take();
+                cells.push(text);
+            }
+            None => self.inline.push(format, "    "),
+        }
+    }
+
+    /// The look of the text so far, for a paragraph of it.
+    fn measure(&mut self) -> Option<Measured> {
+        let text = std::mem::take(&mut self.text);
+        let most = |i: usize| {
+            text.iter()
+                .filter(|t| t.2 > 0)
+                .map(|t| {
+                    let same = |o: &&(Option<f32>, Option<String>, usize)| match i {
+                        0 => o.0 == t.0,
+                        _ => o.1 == t.1,
+                    };
+                    (text.iter().filter(same).map(|o| o.2).sum::<usize>(), t)
+                })
+                .max_by_key(|(n, _)| *n)
+                .map(|(_, t)| t)
+        };
+        let mut measured = self.measured.clone();
+        measured.letters = text.iter().map(|t| t.2).sum();
+        measured.bold = std::mem::take(&mut self.bold) * 2 > measured.letters;
+        if let Some(t) = most(0) {
+            measured.size = t.0;
+        }
+        if let Some(t) = most(1) {
+            measured.font = t.1.clone();
+        }
+        Some(measured)
+    }
+
+    fn para(&mut self, block: Block, list: Option<ListItem>) -> Para {
+        Para {
+            measured: self.measure(),
+            ..Para::new(block, list)
         }
     }
 
@@ -423,7 +783,8 @@ impl ParaBuilder {
         block.inline = self.inline.take();
         // Only its first part is the list item.
         let list = if self.out.is_empty() { self.list } else { None };
-        self.out.push(Para { block, list });
+        let para = self.para(block, list);
+        self.out.push(para);
     }
 
     /// A page break inside the paragraph: what follows starts a new page.
@@ -440,7 +801,18 @@ impl ParaBuilder {
             for (id, _) in styles::PICTURE_SIZES {
                 block.remove_class(id);
             }
-            block.add_class(size_class(share));
+            let class = size_class(share);
+            block.add_class(class);
+            // A logo or a banner is not nearly the size of its class.
+            if (share - styles::picture_width(&[class.to_owned()])).abs() > 0.13
+                && (0.02..0.96).contains(&share)
+            {
+                block.add_class(&format!(
+                    "{}{}",
+                    styles::WIDTH,
+                    (share * 100.0).round().max(1.0)
+                ));
+            }
         }
         for class in &self.block.classes {
             if matches!(class.as_str(), "center" | "right") {
@@ -450,7 +822,7 @@ impl ParaBuilder {
         if std::mem::take(&mut self.page_break) {
             block.add_class(styles::PAGE_BREAK);
         }
-        self.out.push(Para { block, list: None });
+        self.out.push(Para::new(block, None));
     }
 
     /// The paragraphs, and whether a page break is still to come at the next.
@@ -459,7 +831,8 @@ impl ParaBuilder {
             let mut block = self.next_block();
             block.inline = self.inline.take();
             let list = if self.out.is_empty() { self.list } else { None };
-            self.out.push(Para { block, list });
+            let para = self.para(block, list);
+            self.out.push(para);
         }
         (self.out, self.page_break)
     }
@@ -499,15 +872,21 @@ impl Pictures {
         let Some(bytes) = read_bytes(zip, name) else {
             return Ok(None);
         };
+        self.keep(name, &bytes).map(Some)
+    }
+
+    /// Write `bytes`, the picture called `name` in the document, into the folder
+    /// and give its `src`.
+    pub fn keep(&mut self, name: &str, bytes: &[u8]) -> Result<String, String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        let file = self.free_name(&safe_file_name(name), &bytes);
+        let file = self.free_name(&safe_file_name(name), bytes);
         let target = self.dir.join(&file);
         if !target.exists() {
-            std::fs::write(&target, &bytes).map_err(|e| format!("{}: {e}", target.display()))?;
+            std::fs::write(&target, bytes).map_err(|e| format!("{}: {e}", target.display()))?;
         }
         let src = self.src_of(&target);
         self.written.insert(name.to_owned(), src.clone());
-        Ok(Some(src))
+        Ok(src)
     }
 
     /// A name in the folder for `wanted`: itself, or with `-2`, `-3`… before its

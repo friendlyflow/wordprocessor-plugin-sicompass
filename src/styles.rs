@@ -212,6 +212,9 @@ pub const PICTURE_SIZES: &[(&str, f32)] = &[
 pub const DEFAULT_PICTURE_SIZE: &str = "medium";
 
 pub fn picture_width(classes: &[String]) -> f32 {
+    if let Some(percent) = number_of(classes, WIDTH) {
+        return (percent as f32 / 100.0).clamp(0.01, 1.0);
+    }
     PICTURE_SIZES
         .iter()
         .find(|(id, _)| classes.iter().any(|c| c == id))
@@ -225,6 +228,280 @@ pub fn picture_width(classes: &[String]) -> f32 {
 
 /// The class of a paragraph that starts a new page.
 pub const PAGE_BREAK: &str = "pagebreak";
+
+/// A table row: a `div` whose children are its cells. Rows one after another are a
+/// table. Its `cols-30-70` class is the columns' widths, in hundredths of the text's.
+pub const ROW: &str = "row";
+/// What holds the blocks of a cell with more than one. A cell of one paragraph is
+/// that paragraph.
+pub const CELL: &str = "cell";
+/// A row with no lines round its cells, and a cell with none round itself.
+pub const PLAIN: &str = "plain";
+/// A cell that goes on from the one above it.
+pub const MERGED: &str = "merged";
+/// What is at the top and at the bottom of every page, and [`FIRST`] of the first
+/// page only.
+pub const PAGE_HEADER: &str = "page-header";
+pub const PAGE_FOOTER: &str = "page-footer";
+pub const FIRST: &str = "first";
+/// In a page header or footer: the page's number, and how many there are.
+pub const PAGE_FIELD: &str = "{page}";
+pub const PAGES_FIELD: &str = "{pages}";
+/// A picture behind the whole page.
+pub const BACKGROUND: &str = "background";
+/// Classes with a value after them.
+const COLS: &str = "cols-";
+pub const SPAN: &str = "span-";
+pub const FILL: &str = "fill-";
+pub const START: &str = "start-";
+/// A picture's exact width in hundredths of the text's, over its size class.
+pub const WIDTH: &str = "w-";
+/// A paragraph that starts no higher than this many millimetres down the page.
+pub const TOP: &str = "top-";
+
+/// A picture in a page header or footer that stands on the page itself and takes no
+/// room: `at-120-10-45` is 120 mm from the left, 10 mm down, and 45 mm wide.
+const AT: &str = "at-";
+
+/// The class of a picture that stands there, in millimetres.
+pub fn at_class(x: f32, y: f32, w: f32) -> String {
+    let mm = |v: f32| v.round().max(0.0) as usize;
+    format!("{AT}{}-{}-{}", mm(x), mm(y), mm(w).max(1))
+}
+
+/// Where such a picture is, and its width, in millimetres.
+pub fn at(classes: &[String]) -> Option<(f32, f32, f32)> {
+    let mut mm = value_of(classes, AT)?
+        .split('-')
+        .map_while(|n| n.parse::<u16>().ok().map(f32::from));
+    Some((mm.next()?, mm.next()?, mm.next()?))
+}
+
+/// The value of the first class that starts with `prefix`.
+pub fn value_of<'a>(classes: &'a [String], prefix: &str) -> Option<&'a str> {
+    classes.iter().find_map(|c| c.strip_prefix(prefix))
+}
+
+fn number_of(classes: &[String], prefix: &str) -> Option<usize> {
+    value_of(classes, prefix)?.parse().ok()
+}
+
+pub fn has(classes: &[String], class: &str) -> bool {
+    classes.iter().any(|c| c == class)
+}
+
+/// How many columns a cell is wide.
+pub fn span(classes: &[String]) -> usize {
+    number_of(classes, SPAN).unwrap_or(1).clamp(1, 64)
+}
+
+/// The number the first item of a list has, from the class of its owner.
+pub fn start(classes: &[String]) -> usize {
+    number_of(classes, START).unwrap_or(1).clamp(1, 1_000_000)
+}
+
+/// Where a paragraph starts at the highest, in millimetres down the page.
+pub fn top_mm(classes: &[String]) -> Option<f32> {
+    number_of(classes, TOP).map(|mm| mm as f32)
+}
+
+/// The colour behind a cell.
+pub fn fill(classes: &[String]) -> Option<u32> {
+    value_of(classes, FILL).and_then(hex_color)
+}
+
+/// `rrggbb` as a colour.
+pub fn hex_color(hex: &str) -> Option<u32> {
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok().map(|c| (c << 8) | 0xFF)
+}
+
+/// The class of columns this wide, as shares of the text.
+pub fn columns_class(shares: &[f32]) -> String {
+    let widths: Vec<String> = shares
+        .iter()
+        .map(|s| ((s * 100.0).round().max(1.0) as usize).to_string())
+        .collect();
+    format!("{COLS}{}", widths.join("-"))
+}
+
+/// A row's columns as shares of the text, `count` of them: what its class says, the
+/// ones it does not say as wide as the rest on average, all of it no wider than the
+/// text.
+pub fn columns(classes: &[String], count: usize) -> Vec<f32> {
+    let mut shares: Vec<f32> = value_of(classes, COLS)
+        .map(|v| {
+            v.split('-')
+                .filter_map(|n| n.parse::<u16>().ok())
+                .map(|n| f32::from(n.max(1)) / 100.0)
+                .collect()
+        })
+        .unwrap_or_default();
+    let count = count.max(1);
+    if shares.is_empty() {
+        return vec![1.0 / count as f32; count];
+    }
+    let average = shares.iter().sum::<f32>() / shares.len() as f32;
+    while shares.len() < count {
+        shares.push(average);
+    }
+    let total: f32 = shares.iter().sum();
+    if total > 1.0 {
+        for share in &mut shares {
+            *share /= total;
+        }
+    }
+    shares
+}
+
+/// WCAG contrast of two colours, as the app reckons it.
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let lum = |c: u32| {
+        let ch = |v: u32| {
+            let v = (v & 0xFF) as f32 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c >> 24) + 0.7152 * ch(c >> 16) + 0.0722 * ch(c >> 8)
+    };
+    let (la, lb) = (lum(a), lum(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The least contrast text may have with what is behind it.
+pub const READABLE: f32 = 4.5;
+const BLACK: u32 = 0x000000FF;
+const WHITE: u32 = 0xFFFFFFFF;
+
+/// Black or white, whichever reads best on `back`.
+pub fn ink_on(back: u32) -> u32 {
+    if contrast(BLACK, back) >= contrast(WHITE, back) {
+        BLACK
+    } else {
+        WHITE
+    }
+}
+
+/// `color`, moved toward black or white until it reads on `back`.
+pub fn readable(color: u32, back: u32) -> u32 {
+    let to = ink_on(back);
+    let mix = |t: f32| {
+        let ch = |shift: u32| {
+            let (a, b) = ((color >> shift) & 0xFF, (to >> shift) & 0xFF);
+            (((a as f32) * (1.0 - t) + (b as f32) * t).round() as u32) << shift
+        };
+        ch(24) | ch(16) | ch(8) | 0xFF
+    };
+    (0..=10)
+        .map(|i| mix(i as f32 / 10.0))
+        .find(|c| contrast(*c, back) >= READABLE)
+        .unwrap_or(to)
+}
+
+/// The setting that says how list items look, beside the ones named after a
+/// paragraph style's id.
+pub const LIST_LOOK: &str = "list";
+
+/// How one document sets a paragraph style, over what [`BLOCK_STYLES`] says: the
+/// header's `heading1: 14pt bold #1c6c73 before 18pt after 12pt`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Look {
+    pub size_pt: Option<f32>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub color: Option<u32>,
+    pub before_pt: Option<f32>,
+    pub after_pt: Option<f32>,
+}
+
+impl Look {
+    /// What `text` says, a word it does not know left out.
+    pub fn parse(text: &str) -> Look {
+        let points = |word: &str| {
+            let n: f32 = word.strip_suffix("pt").unwrap_or(word).parse().ok()?;
+            (0.0..=200.0).contains(&n).then_some(n)
+        };
+        let mut look = Look::default();
+        let lower = text.to_lowercase();
+        let mut words = lower
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|w| !w.is_empty());
+        while let Some(word) = words.next() {
+            match word {
+                "bold" => look.bold = Some(true),
+                "regular" => look.bold = Some(false),
+                "italic" => look.italic = Some(true),
+                "upright" => look.italic = Some(false),
+                "before" => look.before_pt = words.next().and_then(points),
+                "after" => look.after_pt = words.next().and_then(points),
+                _ => match word.strip_prefix('#') {
+                    Some(hex) => look.color = hex_color(hex).or(look.color),
+                    None => {
+                        look.size_pt = points(word).filter(|n| *n >= 1.0).or(look.size_pt);
+                    }
+                },
+            }
+        }
+        look
+    }
+
+    /// The setting's value that reads as this.
+    pub fn to_value(self) -> String {
+        let mut words = Vec::new();
+        if let Some(size) = self.size_pt {
+            words.push(format!("{size}pt"));
+        }
+        if let Some(bold) = self.bold {
+            words.push(if bold { "bold" } else { "regular" }.to_owned());
+        }
+        if let Some(italic) = self.italic {
+            words.push(if italic { "italic" } else { "upright" }.to_owned());
+        }
+        if let Some(color) = self.color {
+            words.push(css_color(color));
+        }
+        if let Some(before) = self.before_pt {
+            words.push(format!("before {before}pt"));
+        }
+        if let Some(after) = self.after_pt {
+            words.push(format!("after {after}pt"));
+        }
+        words.join(" ")
+    }
+}
+
+/// A paragraph style as one document has it, in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Resolved {
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub color: Option<u32>,
+    pub before: f32,
+    pub after: f32,
+    pub indent: f32,
+}
+
+impl BlockStyle {
+    /// The style with `look` over it, in a document whose text is `base` points.
+    pub fn with(&self, look: Look, base: f32) -> Resolved {
+        let size = look.size_pt.unwrap_or(base * self.size);
+        Resolved {
+            size,
+            bold: look.bold.unwrap_or(self.bold),
+            italic: look.italic.unwrap_or(self.italic),
+            color: look.color,
+            before: look.before_pt.unwrap_or(self.before * size),
+            after: look.after_pt.unwrap_or(self.after * size),
+            indent: self.indent * base,
+        }
+    }
+}
 
 /// A list's marker, from the class of the paragraph the items belong to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,7 +535,7 @@ pub fn marker(kind: ListKind, depth: usize, n: usize) -> String {
 }
 
 /// a, b, … z, aa, ab, …
-fn letters(mut n: usize) -> String {
+pub fn letters(mut n: usize) -> String {
     let mut out = Vec::new();
     loop {
         out.push(b'a' + (n % 26) as u8);
@@ -271,7 +548,7 @@ fn letters(mut n: usize) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-fn roman(mut n: usize) -> String {
+pub fn roman(mut n: usize) -> String {
     const NUMERALS: [(usize, &str); 13] = [
         (1000, "m"),
         (900, "cm"),
@@ -297,7 +574,7 @@ fn roman(mut n: usize) -> String {
     out
 }
 
-fn css_color(rgba: u32) -> String {
+pub fn css_color(rgba: u32) -> String {
     format!("#{:06x}", rgba >> 8)
 }
 
@@ -360,6 +637,84 @@ pub fn style_sheet() -> String {
             ".picture.{id} img {{ width: {}% }} ",
             (share * 100.0).round()
         ));
+    }
+    css.trim_end().to_owned()
+}
+
+/// What a level needs over [`style_sheet`]: how this document sets its styles, the
+/// lines and columns of its tables, and the classes with a value that `rows` have.
+/// `looks` is each style that the header sets, with its size as a share of the
+/// text's.
+pub fn level_sheet(looks: &[(&BlockStyle, Look, f32)], rows: &[String]) -> String {
+    let mut css = String::new();
+    let mut dark = String::new();
+    for (style, look, share) in looks {
+        let selector = match style.class {
+            Some(class) => format!("{}.{class}", style.tag),
+            None if style.tag == "p" => continue,
+            None => style.tag.to_owned(),
+        };
+        let mut rules = String::new();
+        if look.size_pt.is_some() {
+            rules.push_str(&format!("font-size: {share:.2}em; "));
+        }
+        if let Some(bold) = look.bold {
+            let weight = if bold { "bold" } else { "normal" };
+            rules.push_str(&format!("font-weight: {weight}; "));
+        }
+        if let Some(color) = look.color {
+            rules.push_str(&format!("color: {}; ", css_color(readable(color, WHITE))));
+            dark.push_str(&format!(
+                "{selector} {{ color: {} }} ",
+                css_color(readable(color, BLACK))
+            ));
+        }
+        if !rules.is_empty() {
+            css.push_str(&format!("{selector} {{ {rules}}} "));
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        for tag in row.split("class=\"").skip(1) {
+            let classes = tag.split('"').next().unwrap_or_default();
+            seen.extend(classes.split_whitespace());
+        }
+    }
+    if seen.contains(ROW) {
+        css.push_str(
+            ".row { display: grid } .cell { border: 1px solid #808080; border-radius: 0; \
+             padding: 0.1em 0.6ch } .plain, .plain .cell { border: 0px solid } ",
+        );
+    }
+    for class in seen {
+        let one = [class.to_owned()];
+        if let Some(widths) = class.strip_prefix(COLS) {
+            let tracks: Vec<String> = widths.split('-').map(|w| format!("{w}fr")).collect();
+            css.push_str(&format!(
+                ".{class} {{ grid-template-columns: {} }} ",
+                tracks.join(" ")
+            ));
+        } else if class.starts_with(SPAN) {
+            css.push_str(&format!(".{class} {{ grid-column: span {} }} ", span(&one)));
+        } else if let Some(back) = fill(&one) {
+            css.push_str(&format!(
+                ".{class} {{ background: {}; color: {} }} ",
+                css_color(back),
+                css_color(ink_on(back))
+            ));
+        } else if class.starts_with(WIDTH) {
+            css.push_str(&format!(
+                ".picture.{class} img {{ width: {}% }} ",
+                (picture_width(&one) * 100.0).round()
+            ));
+        }
+    }
+    // A picture of the whole page would fill the list for a screen or more.
+    if rows.iter().any(|r| r.contains(BACKGROUND)) {
+        css.push_str(&format!(".picture.{BACKGROUND} img {{ width: 25% }} "));
+    }
+    if !dark.is_empty() {
+        css.push_str(&format!("@media (prefers-color-scheme: dark) {{ {dark}}} "));
     }
     css.trim_end().to_owned()
 }

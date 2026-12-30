@@ -1,11 +1,12 @@
 //! An open document: its `.ff` tree, and whether it may be written.
 //!
-//! A `.ff` file is read and written as it is. A Word or OpenOffice file is read
+//! A `.ff` file is read and written as it is. A Word, OpenOffice or PDF file is read
 //! once into the same kind of tree ([`crate::import`]), its pictures written to a
 //! folder of the plugin's own while it is open, and is never written:
 //! [`Document::read_only`]. Its copy as `.ff` is what the user edits.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sicompass_sdk::ff::{self, FfDoc, Node};
 
@@ -15,6 +16,11 @@ pub struct Document {
     pub path: PathBuf,
     pub doc: FfDoc,
     pub read_only: bool,
+    /// Why it could not be opened. It then holds that text and nothing else, for
+    /// the list and the page to show, and is never written.
+    pub failed: Option<String>,
+    /// The pages of a PDF, for the page on `d` to show as they look.
+    pub(crate) pages: Option<Arc<import::PdfPages>>,
 }
 
 impl Document {
@@ -31,14 +37,36 @@ impl Document {
             path,
             doc: FfDoc::new(root),
             read_only,
+            failed: None,
+            pages: None,
         }
     }
 
-    /// Open `path`: a `.ff` file as it is, an office file read-only, its pictures
-    /// written under `pictures_to`.
+    /// What stands in for a document that could not be opened: `why`.
+    pub fn failed(path: PathBuf, why: String) -> Document {
+        let block = doc::Block {
+            inline: sicompass_sdk::tags::escape(&why),
+            ..doc::Block::default()
+        };
+        let root = Node::branch("", vec![Node::new(block.to_content())]);
+        Document {
+            failed: Some(why),
+            ..Document::new(path, root, true)
+        }
+    }
+
+    /// Open `path`: a `.ff` file as it is, an office file or a PDF
+    /// read-only, its pictures written under `pictures_to`.
     pub fn open(path: &Path, pictures_to: &Path) -> Result<Document, String> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if files::is_office(&name) {
+        if crate::is_pdf(path) {
+            let (root, pages) = import::read_pdf(path, pictures_to)?;
+            return Ok(Document {
+                pages: Some(Arc::new(pages)),
+                ..Document::new(path.to_owned(), root, true)
+            });
+        }
+        if files::is_read_only(&name) {
             let root = import::read(path, pictures_to)?;
             return Ok(Document::new(path.to_owned(), root, true));
         }
@@ -53,6 +81,8 @@ impl Document {
             path: self.path.clone(),
             doc: FfDoc::new(self.doc.root.clone()),
             read_only: self.read_only,
+            failed: self.failed.clone(),
+            pages: self.pages.clone(),
         }
     }
 
