@@ -1598,8 +1598,9 @@ dependencies = [
 
 [[package]]
 name = "sicompass-sdk"
-version = "0.9.21"
-source = "git+https://github.com/friendlyflow/sicompass-plugin-sdk?rev=6c47e4a01dd6ee25121af2f8aac65f24ee203235#6c47e4a01dd6ee25121af2f8aac65f24ee203235"
+version = "0.9.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81b736124e62635b1a756cdc7653b4a03a2b0299bb6cb73d83fe722c0ded989a"
 dependencies = [
  "async-trait",
  "fontdb",
@@ -1610,7 +1611,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "ttf-parser",
- "unicode-normalization",
  "url",
  "windows-sys 0.61.2",
 ]
@@ -2067,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "wordprocessor-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "hayro",

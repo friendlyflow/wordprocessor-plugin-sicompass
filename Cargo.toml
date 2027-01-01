@@ -3,7 +3,7 @@
 
 [package]
 name = "wordprocessor-plugin"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "A word processor for sicompass: .ff documents as paragraphs, an A4 page on d, PDF and HTML export, Word, OpenOffice and PDF import, as a plugin"
@@ -21,7 +21,7 @@ path = "src/main.rs"
 # The plugin kit (`plugin`), the FFON model and `.ff` files (`ff`), and the
 # computer's fonts by family name (`system-fonts`), measured the way the app
 # draws them on the page.
-sicompass-sdk = { version = "0.9.20", default-features = false, features = ["plugin", "system-fonts"] }
+sicompass-sdk = { version = "0.9.22", default-features = false, features = ["plugin", "system-fonts"] }
 # Folders and files in the order people count, case ignored.
 natord = "1"
 # An undo of an insert or a delete carries the subtree as `.ff` bytes.
@@ -66,9 +66,3 @@ opt-level = 2
 # published crates resolve to. On while the SDK's protocol 1.8 is unpublished.
 # [patch.crates-io]
 # sicompass-sdk = { path = "../sicompass-plugin-sdk" }
-
-# TEMPORARY, until the sicompass-sdk after 0.9.21 is on crates.io: the SDK commit with
-# plugin protocol 1.11 (the meta of a list). By git rev, so CI can fetch it. Remove it
-# at the SDK release, together with the same patch in the sibling repos.
-[patch.crates-io]
-sicompass-sdk = { git = "https://github.com/friendlyflow/sicompass-plugin-sdk", rev = "6c47e4a01dd6ee25121af2f8aac65f24ee203235" }

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - The first row of a document, and of each list in it, is its meta now (it was called header). It is hidden until you press `m`, and `m` hides it again, also from inside it. The page size, the fonts and the margins are in there.
 - In the file that first node is called `meta` too. A document from before opens with the default settings and a paragraph that says header. Open it in the text editor and rename its first row to meta.
