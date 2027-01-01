@@ -821,7 +821,7 @@ mod tests {
             font: family.clone(),
             ..crate::doc::Settings::default()
         }
-        .to_header();
+        .to_meta();
         let layout = lay_out(&root, Path::new("/"), &mut fonts, &|_: &Path| None);
         let pdf = write(&layout, &mut fonts, "System").unwrap();
         assert_pdf(&pdf);

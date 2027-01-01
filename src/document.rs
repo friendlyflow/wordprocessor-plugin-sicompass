@@ -26,11 +26,10 @@ pub struct Document {
 impl Document {
     pub fn new(path: PathBuf, root: Node, read_only: bool) -> Document {
         let mut root = root;
-        // Every document shows a header, so its settings can be changed. It is
+        // Every document shows a meta, so its settings can be changed. It is
         // written only with the next change.
-        if !doc::has_header(&root) {
-            root.children
-                .insert(0, doc::Settings::default().to_header());
+        if !doc::has_meta(&root) {
+            root.children.insert(0, doc::Settings::default().to_meta());
             root.rehash();
         }
         Document {
@@ -141,13 +140,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_document_without_a_header_is_given_one_and_saves_whole() {
+    fn a_document_without_a_meta_is_given_one_and_saves_whole() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.ff");
         let root = Node::branch("", vec![Node::new("<p>hi</p>")]);
         std::fs::write(&path, ff::encode(&root).unwrap()).unwrap();
         let d = Document::open(&path, dir.path()).unwrap();
-        assert!(doc::has_header(&d.doc.root));
+        assert!(doc::has_meta(&d.doc.root));
         assert_eq!(d.doc.root.children[1].content, "<p>hi</p>");
         d.save().unwrap();
         let back = ff::decode(&std::fs::read(&path).unwrap()).unwrap();

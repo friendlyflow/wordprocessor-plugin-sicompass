@@ -120,7 +120,7 @@ pub fn address(text: &str) -> Option<String> {
         .then(|| format!("mailto:{text}"))
 }
 
-/// The key of a header field, `margin: 25mm`, and where its value starts.
+/// The key of a meta field, `margin: 25mm`, and where its value starts.
 pub fn setting_of(text: &str) -> Option<(&str, usize)> {
     let colon = text.find(':')?;
     let start = colon + 1 + (text[colon + 1..].len() - text[colon + 1..].trim_start().len());

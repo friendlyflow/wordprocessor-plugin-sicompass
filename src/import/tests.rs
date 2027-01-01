@@ -33,9 +33,9 @@ fn png_of(color: [u8; 3]) -> Vec<u8> {
     out.into_inner()
 }
 
-/// The paragraphs below the root, the header left out.
+/// The paragraphs below the root, the meta left out.
 fn body(root: &Node) -> &[Node] {
-    assert_eq!(root.children[0].content, doc::HEADER);
+    assert_eq!(root.children[0].content, doc::META);
     &root.children[1..]
 }
 
@@ -756,7 +756,7 @@ fn a_pdf_of_our_own_reads_back() {
         format!("<p>Paragraph {n} {}.</p>", words.join(" "))
     };
     let mut children = vec![
-        doc::Settings::default().to_header(),
+        doc::Settings::default().to_meta(),
         Node::new(r#"<p class="title">The title</p>"#),
         Node::new("<h1>A heading</h1>"),
     ];

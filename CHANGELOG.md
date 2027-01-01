@@ -2,10 +2,12 @@
 
 ## Unreleased
 
+- The first row of a document, and of each list in it, is its meta now (it was called header). It is hidden until you press `m`, and `m` hides it again, also from inside it. The page size, the fonts and the margins are in there.
+- In the file that first node is called `meta` too. A document from before opens with the default settings and a paragraph that says header. Open it in the text editor and rename its first row to meta.
 - PDF files are in the list too, and open read-only like Word and OpenOffice files: Right shows their text as paragraphs, headings and lists, and a page with no text, such as a scan, as a picture. `d` shows its pages as they look. Save as .ff writes a copy to edit.
 - Word and OpenOffice files are laid out as they are: tables with their columns, merged cells and colours, text boxes where they stand, page headers and footers with the page's number, numbered headings in the document's own size and colour, lists that go on from a number, and footnotes at the end. Text boxes, headers, footers and footnotes were left out before, and a table was a row of loose paragraphs.
 - A table is a row in the list for each of its rows, its cells side by side. Right goes into a row, to its cells. Save as HTML writes it as a table.
-- The header of a document can say how each style looks, the margins above and below, and where the page's number is.
+- The meta of a document can say how each style looks, the margins above and below, and where the page's number is.
 - A font that is not installed is replaced by one of the same kind, instead of by the app's own font.
 - A file that cannot be opened says why when you go into it. It showed the folder again.
 - `d` where there is no page goes back to the list. It said that a newer sicompass was needed, and Escape did not leave it.

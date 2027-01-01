@@ -324,7 +324,7 @@ struct Setting<'a> {
     align: Align,
 }
 
-/// Lay the document at `root` out, its settings from its header, pictures found
+/// Lay the document at `root` out, its settings from its meta, pictures found
 /// relative to `base` (the document's folder), their sizes from `picture_size`.
 pub fn lay_out(
     root: &Node,
@@ -445,7 +445,7 @@ impl Item {
 /// node, whether it is a header or a footer, and whether it is the first page's.
 struct Running {
     found: Vec<(usize, &'static str, bool)>,
-    /// The page's number by itself, from the header's setting: at the top or the
+    /// The page's number by itself, from the meta's setting: at the top or the
     /// bottom, where across, and whether the first page has it.
     number: Option<(&'static str, Align, bool)>,
 }
@@ -1207,7 +1207,7 @@ mod tests {
     use sicompass_sdk::ff::Node;
 
     fn doc(paragraphs: &[&str]) -> Node {
-        let mut children = vec![Settings::default().to_header()];
+        let mut children = vec![Settings::default().to_meta()];
         children.extend(paragraphs.iter().map(|p| Node::new(*p)));
         Node::branch("", children)
     }
@@ -1366,7 +1366,7 @@ mod tests {
         let root = Node::branch(
             "",
             vec![
-                Settings::default().to_header(),
+                Settings::default().to_meta(),
                 Node::branch(
                     "<p class=\"numbers\">Steps</p>",
                     vec![Node::new("<p>first</p>"), Node::new("<p>second</p>")],
@@ -1586,11 +1586,11 @@ mod tests {
     }
 
     #[test]
-    fn a_header_can_give_a_style_its_own_look() {
+    fn a_meta_can_give_a_style_its_own_look() {
         let mut root = doc(&["<h1>Head</h1>", "<p>text</p>"]);
         let mut settings = Settings::default();
         settings.set_other("heading1", "14pt regular #1c6c73".to_owned());
-        root.children[0] = settings.to_header();
+        root.children[0] = settings.to_meta();
         let l = lay(&root);
         let found = l.pages[0].items.iter().find_map(|i| match i {
             Item::Text {

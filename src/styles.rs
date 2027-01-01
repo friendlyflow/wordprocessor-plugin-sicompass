@@ -24,7 +24,7 @@ pub struct BlockStyle {
     pub after: f32,
     /// How far it is indented on both sides, in ems of the document's font size.
     pub indent: f32,
-    /// Set in the header's heading font rather than the body font.
+    /// Set in the meta's heading font rather than the body font.
     pub heading: bool,
 }
 
@@ -408,7 +408,7 @@ pub fn readable(color: u32, back: u32) -> u32 {
 pub const LIST_LOOK: &str = "list";
 
 /// How one document sets a paragraph style, over what [`BLOCK_STYLES`] says: the
-/// header's `heading1: 14pt bold #1c6c73 before 18pt after 12pt`.
+/// meta's `heading1: 14pt bold #1c6c73 before 18pt after 12pt`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Look {
     pub size_pt: Option<f32>,
@@ -643,7 +643,7 @@ pub fn style_sheet() -> String {
 
 /// What a level needs over [`style_sheet`]: how this document sets its styles, the
 /// lines and columns of its tables, and the classes with a value that `rows` have.
-/// `looks` is each style that the header sets, with its size as a share of the
+/// `looks` is each style that the meta sets, with its size as a share of the
 /// text's.
 pub fn level_sheet(looks: &[(&BlockStyle, Look, f32)], rows: &[String]) -> String {
     let mut css = String::new();

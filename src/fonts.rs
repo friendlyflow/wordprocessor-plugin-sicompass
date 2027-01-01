@@ -163,7 +163,7 @@ impl FontSet {
         found
     }
 
-    /// Every family installed, for the header's font fields.
+    /// Every family installed, for the meta's font fields.
     pub fn families(&self) -> Vec<String> {
         if self.app_only {
             return Vec::new();

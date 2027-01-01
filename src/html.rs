@@ -1,5 +1,5 @@
 //! A document as one HTML file: its paragraphs as HTML, lists as `<ul>` and `<ol>`,
-//! with a style sheet made from [`crate::styles`] and the header's settings.
+//! with a style sheet made from [`crate::styles`] and the meta's settings.
 //!
 //! A paragraph's content is nearly HTML already, but not quite: the app escapes a
 //! bracket the user typed with a backslash, and a tag the app does not know is
@@ -19,7 +19,7 @@ use crate::styles::{self, ListKind};
 pub fn write(root: &Node, title: &str) -> String {
     let settings = doc::settings(root);
     let mut body = String::new();
-    let skip = usize::from(doc::has_header(root));
+    let skip = usize::from(doc::has_meta(root));
     let (running, text): (Vec<&Node>, Vec<&Node>) = root
         .children
         .iter()
@@ -307,7 +307,7 @@ fn number(n: f32) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// The style sheet: the page and font from the header, and every style the word
+/// The style sheet: the page and font from the meta, and every style the word
 /// processor has, as the page on `d` lays them out.
 fn style_sheet(settings: &Settings, body: &str) -> String {
     let (w_mm, _) = settings.page_mm();
@@ -476,7 +476,7 @@ mod tests {
             ..Settings::default()
         };
         settings.landscape = true;
-        root.children[0] = settings.to_header();
+        root.children[0] = settings.to_meta();
         let html = write(&root, "Notes & <plans>");
         assert!(html.starts_with("<!DOCTYPE html>"));
         assert!(html.contains("<meta charset=\"utf-8\">"));
@@ -491,7 +491,7 @@ mod tests {
         assert!(html.contains(".pagebreak { break-before: page }"));
         assert!(html.contains(".picture.small img { width: 25% }"));
         assert!(html.contains("span.red { color: #c62828 }"));
-        // The header is settings, not a paragraph.
+        // The meta is settings, not a paragraph.
         assert!(!body(&html).contains("size:"));
         assert!(body(&html).contains("<p>Hi</p>"));
     }

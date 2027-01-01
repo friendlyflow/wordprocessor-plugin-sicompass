@@ -1,9 +1,9 @@
-//! A document: a `.ff` tree whose first node is its header, and whose other nodes
+//! A document: a `.ff` tree whose first node is its meta, and whose other nodes
 //! are paragraphs.
 //!
 //! ```text
 //! (root)
-//! ├── header                    the document's settings, `key: value` each
+//! ├── meta                    the document's settings, `key: value` each
 //! │   ├── size: A4
 //! │   └── font: Liberation Serif
 //! ├── <p class="title">Notes</p>
@@ -16,16 +16,16 @@
 //! A paragraph's content is one HTML block: its tag and classes say its style
 //! ([`crate::styles`]), and what is inside is the text with its inline markup, which
 //! is what the user edits. A node written by anything else (the text editor) reads as
-//! a plain paragraph of that text. A tree with no header reads as having the default
-//! settings, and gets a header the first time a setting changes.
+//! a plain paragraph of that text. A tree with no meta reads as having the default
+//! settings, and gets a meta the first time a setting changes.
 
 use sicompass_sdk::ff::Node;
 use sicompass_sdk::markup;
 
 use crate::styles;
 
-/// The content of the header node.
-pub const HEADER: &str = "header";
+/// The content of the meta node.
+pub const META: &str = "meta";
 
 /// The page sizes a document can have, in millimetres, portrait.
 pub const PAGE_SIZES: &[(&str, f32, f32)] = &[
@@ -37,7 +37,7 @@ pub const PAGE_SIZES: &[(&str, f32, f32)] = &[
 
 pub const ORIENTATIONS: &[&str] = &["portrait", "landscape"];
 
-/// The setting keys, in the order the header shows them.
+/// The setting keys, in the order the meta shows them.
 pub const KEY_SIZE: &str = "size";
 pub const KEY_ORIENTATION: &str = "orientation";
 pub const KEY_MARGIN: &str = "margin";
@@ -46,7 +46,7 @@ pub const KEY_HEADING_FONT: &str = "heading-font";
 pub const KEY_FONT_SIZE: &str = "font-size";
 pub const KEY_LINE_HEIGHT: &str = "line-height";
 
-/// Settings that a header has only when a document needs them, like the look of a
+/// Settings that a meta has only when a document needs them, like the look of a
 /// style ([`styles::Look`], under the style's id).
 pub const KEY_MARGIN_TOP: &str = "margin-top";
 pub const KEY_MARGIN_BOTTOM: &str = "margin-bottom";
@@ -54,7 +54,7 @@ pub const KEY_MARGIN_BOTTOM: &str = "margin-bottom";
 /// `not-first` for a first page without one.
 pub const KEY_PAGE_NUMBER: &str = "page-number";
 
-/// The text settings, which the header shows as inputs, in order.
+/// The text settings, which the meta shows as inputs, in order.
 pub const TEXT_KEYS: &[&str] = &[
     KEY_MARGIN,
     KEY_FONT,
@@ -67,7 +67,7 @@ pub const TEXT_KEYS: &[&str] = &[
 /// widths stands in (Times New Roman, Tinos), and the app's own where none is.
 pub const DEFAULT_FONT: &str = "Liberation Serif";
 
-/// A document's settings, from its header.
+/// A document's settings, from its meta.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub size: String,
@@ -109,13 +109,13 @@ fn number(value: &str) -> Option<f32> {
 }
 
 impl Settings {
-    /// The settings a header node holds. What does not read is the default.
-    pub fn from_header(header: Option<&Node>) -> Settings {
+    /// The settings a meta node holds. What does not read is the default.
+    pub fn from_meta(meta: Option<&Node>) -> Settings {
         let mut s = Settings::default();
-        let Some(header) = header else {
+        let Some(meta) = meta else {
             return s;
         };
-        for child in &header.children {
+        for child in &meta.children {
             let Some((key, value)) = child.content.split_once(':') else {
                 continue;
             };
@@ -163,7 +163,7 @@ impl Settings {
         true
     }
 
-    /// The value of `key` as the header shows and stores it.
+    /// The value of `key` as the meta shows and stores it.
     pub fn get(&self, key: &str) -> String {
         match key {
             KEY_SIZE => self.size.clone(),
@@ -182,8 +182,8 @@ impl Settings {
         }
     }
 
-    /// The header node that holds these settings.
-    pub fn to_header(&self) -> Node {
+    /// The meta node that holds these settings.
+    pub fn to_meta(&self) -> Node {
         let mut children: Vec<Node> = [KEY_SIZE, KEY_ORIENTATION]
             .iter()
             .chain(TEXT_KEYS)
@@ -194,7 +194,7 @@ impl Settings {
                 .iter()
                 .map(|(k, v)| Node::new(format!("{k}: {v}"))),
         );
-        Node::branch(HEADER, children)
+        Node::branch(META, children)
     }
 
     /// The page, in millimetres, turned for landscape.
@@ -227,7 +227,7 @@ impl Settings {
         (of(KEY_MARGIN_TOP), of(KEY_MARGIN_BOTTOM))
     }
 
-    /// Set `key`, one that a header has only when a document needs it.
+    /// Set `key`, one that a meta has only when a document needs it.
     pub fn set_other(&mut self, key: &str, value: String) {
         match self.other.iter_mut().find(|(k, _)| k == key) {
             Some(slot) => slot.1 = value,
@@ -250,28 +250,28 @@ fn trim_number(n: f32) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// Whether the root's first node is a header.
-pub fn has_header(root: &Node) -> bool {
-    root.children.first().is_some_and(|n| n.content == HEADER)
+/// Whether the root's first node is a meta.
+pub fn has_meta(root: &Node) -> bool {
+    root.children.first().is_some_and(|n| n.content == META)
 }
 
-/// The header node, if the document has one.
-pub fn header(root: &Node) -> Option<&Node> {
-    root.children.first().filter(|n| n.content == HEADER)
+/// The meta node, if the document has one.
+pub fn meta(root: &Node) -> Option<&Node> {
+    root.children.first().filter(|n| n.content == META)
 }
 
 /// The settings of the document at `root`.
 pub fn settings(root: &Node) -> Settings {
-    Settings::from_header(header(root))
+    Settings::from_meta(meta(root))
 }
 
-/// The tree of a new document: a header with the default settings and one empty
+/// The tree of a new document: a meta with the default settings and one empty
 /// paragraph to type into.
 pub fn new_tree() -> Node {
     Node::branch(
         "",
         vec![
-            Settings::default().to_header(),
+            Settings::default().to_meta(),
             Node::new(Block::default().to_content()),
         ],
     )
@@ -503,15 +503,11 @@ pub struct Flow {
     pub marker: Option<String>,
 }
 
-/// The document's paragraphs, header left out, items after the paragraph they
+/// The document's paragraphs, meta left out, items after the paragraph they
 /// belong to. A table row is one entry, its cells not in it, and what is at the top
 /// and bottom of the pages is left out.
 pub fn flow(root: &Node) -> Vec<Flow> {
-    flow_of(
-        root,
-        &[],
-        usize::from(has_header(root))..root.children.len(),
-    )
+    flow_of(root, &[], usize::from(has_meta(root))..root.children.len())
 }
 
 /// [`flow`] of some of the children of `node`, the container at path `at`.
@@ -623,8 +619,8 @@ mod tests {
 
     #[test]
     fn settings_read_write_and_keep_what_they_do_not_know() {
-        let header = Node::branch(
-            HEADER,
+        let meta = Node::branch(
+            META,
             vec![
                 Node::new("size: letter"),
                 Node::new("orientation: landscape"),
@@ -635,7 +631,7 @@ mod tests {
                 Node::new("nonsense"),
             ],
         );
-        let s = Settings::from_header(Some(&header));
+        let s = Settings::from_meta(Some(&meta));
         assert_eq!(s.size, "Letter");
         assert!(s.landscape);
         assert_eq!(s.margin_mm, 20.0);
@@ -644,7 +640,7 @@ mod tests {
         assert_eq!(s.font_size_pt, 12.5);
         assert_eq!(s.other, [("columns".to_owned(), "2".to_owned())]);
         assert_eq!(s.page_mm(), (279.4, 215.9));
-        let again = Settings::from_header(Some(&s.to_header()));
+        let again = Settings::from_meta(Some(&s.to_meta()));
         assert_eq!(again, s);
         assert_eq!(s.get(KEY_MARGIN), "20mm");
         assert_eq!(s.get(KEY_FONT_SIZE), "12.5pt");
@@ -665,7 +661,7 @@ mod tests {
         let root = Node::branch(
             "",
             vec![
-                Settings::default().to_header(),
+                Settings::default().to_meta(),
                 Node::new("<p>intro</p>"),
                 Node::branch(
                     r#"<p class="numbers">steps</p>"#,
@@ -695,11 +691,11 @@ mod tests {
     }
 
     #[test]
-    fn a_tree_without_a_header_has_the_default_settings_and_all_its_nodes() {
+    fn a_tree_without_a_meta_has_the_default_settings_and_all_its_nodes() {
         let root = Node::branch("", vec![Node::new("plain text"), Node::new("more")]);
-        assert!(!has_header(&root));
+        assert!(!has_meta(&root));
         assert_eq!(settings(&root), Settings::default());
         assert_eq!(flow(&root).len(), 2);
-        assert!(has_header(&new_tree()));
+        assert!(has_meta(&new_tree()));
     }
 }

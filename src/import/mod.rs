@@ -33,7 +33,7 @@ use floats::{Body, Float, align, down_the_page, pin, shows};
 use looks::Measured;
 pub(crate) use pdf::PdfPages;
 
-/// Read the office document or PDF at `path` into a document tree: a header with its
+/// Read the office document or PDF at `path` into a document tree: a meta with its
 /// page settings, then its paragraphs, lists as children. Its pictures are written
 /// into the folder `pictures_to` (made when there is one), and named in the tree
 /// relative to the document's folder when `pictures_to` is inside it, else by their
@@ -75,7 +75,7 @@ pub(crate) fn read_pdf(path: &Path, pictures_to: &Path) -> Result<(Node, PdfPage
     Ok((root, pages))
 }
 
-/// The node path of every paragraph that was read, in order: all but the header and
+/// The node path of every paragraph that was read, in order: all but the meta and
 /// the empty ones that [`assemble`] put in to hold a list.
 fn paragraph_paths(root: &Node) -> Vec<Vec<usize>> {
     fn walk(node: &Node, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
@@ -336,14 +336,14 @@ pub(crate) fn number_note(paras: &mut [Para], n: usize) {
     }
 }
 
-/// The tree of `imported`: the root, its header, then the paragraphs. A list's
+/// The tree of `imported`: the root, its meta, then the paragraphs. A list's
 /// items are children of the paragraph before the list (an empty one when there is
 /// none, or it is a picture), a deeper level children of the item before it. The
 /// parent of numbered items has the class `numbers`, and `start-4` when the first of
 /// them is not 1.
 pub(crate) fn assemble(mut imported: Imported) -> Node {
     looks::settle(&mut imported);
-    let mut children = vec![imported.settings.to_header()];
+    let mut children = vec![imported.settings.to_meta()];
     children.extend(assemble_blocks(imported.paras));
     Node::branch("", children)
 }

@@ -14,13 +14,13 @@
 //!
 //! # Inside a document
 //!
-//! A document ([`doc`]) is a `.ff` tree: a header node with its settings, then a
+//! A document ([`doc`]) is a `.ff` tree: a meta node with its settings, then a
 //! node per paragraph, a list's items its children. Right goes in. The first row
-//! is the header, the one with the hash, which holds the page size and the fonts.
+//! is the meta, the one with the hash, which holds the page size and the fonts.
 //! Then a row per paragraph, styled as it is on the page by a `<style>` row at the end
 //! ([`styles::style_sheet`]): `<p class="title"><input><src=N>Hi <b>there</b></input></p>`.
 //! The paragraph's block is outside the field, its text with its inline markup
-//! inside, which is what `i` edits. Every level below starts with a header row of
+//! inside, which is what `i` edits. Every level below starts with a meta row of
 //! its own, with its hash, as the text editor shows a `.ff` level.
 //!
 //! Editing is the text editor's `.ff` editing, so the plugin declares its
@@ -115,23 +115,23 @@ pub fn command_ids(in_nodes: bool) -> Vec<String> {
 /// A node inserted into or deleted from a file, its subtree in the payload.
 const OP_INSERT: &str = "wordprocessor.insert";
 const OP_DELETE: &str = "wordprocessor.delete";
-/// A node changed whole (a style, the header's settings): both trees in the
+/// A node changed whole (a style, the meta's settings): both trees in the
 /// payload.
 const OP_REPLACE: &str = "wordprocessor.replace";
 /// A file or folder moved to the trash, with a snapshot to bring it back.
 const OP_TRASH: &str = "wordprocessor.trash";
 
-/// The header row of a level inside a document, where a node's position would be
+/// The meta row of a level inside a document, where a node's position would be
 /// in [`WordProcessor::inner`].
-const HEADER: usize = usize::MAX - 1;
+const META: usize = usize::MAX - 1;
 /// The page size's, the orientation's and the fonts' choices, below the
-/// document's header.
+/// document's meta.
 const RADIO_SIZE: usize = usize::MAX - 2;
 const RADIO_ORIENTATION: usize = usize::MAX - 3;
 const RADIO_FONT: usize = usize::MAX - 4;
 const RADIO_HEADING_FONT: usize = usize::MAX - 5;
 
-/// The header's radio groups, in the order of its rows after the hash: the
+/// The meta's radio groups, in the order of its rows after the hash: the
 /// level each is in [`WordProcessor::inner`], its `@name` in a path, and the
 /// key of its label.
 const RADIOS: &[(usize, &str, &str)] = &[
@@ -170,7 +170,7 @@ pub struct WordProcessor {
     /// The document the list is in, if it is in one.
     file: Option<Document>,
     /// Inside the document: the child positions from its root to the node whose
-    /// children the list shows, [`HEADER`] last when it is in a header.
+    /// children the list shows, [`META`] last when it is in a meta.
     inner: Vec<usize>,
     path_str: String,
 
@@ -240,7 +240,7 @@ impl WordProcessor {
 
     /// The path the app keeps for this tab (`path_is_filesystem`): the folder or
     /// file as a real path, then `@N` for each child position inside the file
-    /// (`@h` for a header).
+    /// (`@m` for a meta).
     fn sync_path_str(&mut self) {
         let mut path = match &self.file {
             Some(d) => d.path.clone(),
@@ -248,7 +248,7 @@ impl WordProcessor {
         };
         for &pos in &self.inner {
             path.push(match pos {
-                HEADER => "@h".to_owned(),
+                META => "@m".to_owned(),
                 _ => match RADIOS.iter().find(|(l, _, _)| *l == pos) {
                     Some((_, name, _)) => format!("@{name}"),
                     None => format!("@{pos}"),
@@ -290,10 +290,10 @@ impl WordProcessor {
 
     /// The rows of the level `inner` inside the open document.
     fn file_rows(&mut self, inner: &[usize]) -> Vec<FfonElement> {
-        if let Some((&HEADER, owner)) = inner.split_last() {
-            return self.header_rows(owner);
+        if let Some((&META, owner)) = inner.split_last() {
+            return self.meta_rows(owner);
         }
-        if let [HEADER, which] = inner
+        if let [META, which] = inner
             && is_radio(*which)
         {
             let at = RADIOS.iter().position(|(l, _, _)| l == which).unwrap_or(0);
@@ -312,10 +312,13 @@ impl WordProcessor {
             return Vec::new();
         };
         let base = d.base();
-        let mut rows = vec![FfonElement::new_obj(t("wordprocessor-header", &[]))];
-        // At the top the header is a node of its own, the first, and its row is
+        let mut rows = vec![FfonElement::new_obj(tags::format_meta(&t(
+            "wordprocessor-meta",
+            &[],
+        )))];
+        // At the top the meta is a node of its own, the first, and its row is
         // the one above.
-        let skip = usize::from(inner.is_empty() && doc::has_header(&d.doc.root));
+        let skip = usize::from(inner.is_empty() && doc::has_meta(&d.doc.root));
         // Below, a level's items are a list's, unless it is a table's row, a cell, or
         // what is at the top or bottom of the pages.
         let owner = Block::parse(&level.content);
@@ -352,9 +355,9 @@ impl WordProcessor {
         rows
     }
 
-    /// The header's rows: at the top, the document's hash and settings. Below,
+    /// The meta's rows: at the top, the document's hash and settings. Below,
     /// the level's hash.
-    fn header_rows(&mut self, owner: &[usize]) -> Vec<FfonElement> {
+    fn meta_rows(&mut self, owner: &[usize]) -> Vec<FfonElement> {
         let Some(d) = &self.file else {
             return Vec::new();
         };
@@ -470,7 +473,7 @@ impl WordProcessor {
     }
 
     /// The node path one level below `inner` that `segment` names, the way the
-    /// text editor finds it: the path's own `@N`, the header, the `<src=N>` the
+    /// text editor finds it: the path's own `@N`, the meta, the `<src=N>` the
     /// app passes along, or a child whose content reads the same. A segment that
     /// names nothing still takes a level, so `pop_path` stays in step.
     fn child_path(&self, segment: &str) -> Vec<usize> {
@@ -481,7 +484,7 @@ impl WordProcessor {
                 .iter()
                 .find(|(_, name, label)| {
                     segment.strip_prefix('@') == Some(*name)
-                        || (self.inner == [HEADER] && clean == t(label, &[]))
+                        || (self.inner == [META] && clean == t(label, &[]))
                 })
                 .map(|(level, _, _)| *level)
         };
@@ -489,8 +492,8 @@ impl WordProcessor {
             path.push(radio);
             return path;
         }
-        if segment == "@h" {
-            path.push(HEADER);
+        if segment == "@m" {
+            path.push(META);
             return path;
         }
         if let Some(pos) = segment.strip_prefix('@').and_then(|p| p.parse().ok()) {
@@ -503,8 +506,8 @@ impl WordProcessor {
         };
         let inner = tags::extract_input(segment).unwrap_or_else(|| segment.to_owned());
         let clean = tags::strip_display(segment);
-        if tags::extract_src(segment).is_none() && clean == t("wordprocessor-header", &[]) {
-            path.push(HEADER);
+        if tags::extract_src(segment).is_none() && clean == t("wordprocessor-meta", &[]) {
+            path.push(META);
             return path;
         }
         let src = tags::extract_src(&inner)
@@ -534,20 +537,20 @@ impl WordProcessor {
         path
     }
 
-    /// Inside a document, in a level that holds paragraphs (not a header).
+    /// Inside a document, in a level that holds paragraphs (not a meta).
     fn in_nodes(&self) -> bool {
-        self.file.is_some() && !self.inner.contains(&HEADER)
+        self.file.is_some() && !self.inner.contains(&META)
     }
 
-    /// In the document's own header, where its settings are.
+    /// In the document's own meta, where its settings are.
     fn in_settings(&self) -> bool {
-        self.file.is_some() && self.inner == [HEADER]
+        self.file.is_some() && self.inner == [META]
     }
 
-    /// In the header or in one of its radio groups, where a radio can change.
+    /// In the meta or in one of its radio groups, where a radio can change.
     fn in_radios(&self) -> bool {
         self.file.is_some()
-            && matches!(self.inner.as_slice(), [HEADER] | [HEADER, _])
+            && matches!(self.inner.as_slice(), [META] | [META, _])
             && self.inner.get(1).is_none_or(|l| is_radio(*l))
     }
 
@@ -653,15 +656,15 @@ impl WordProcessor {
         let Some(mut pos) = pos else {
             return false;
         };
-        // Never above the header.
-        if level.is_empty() && doc::has_header(&d.doc.root) {
+        // Never above the meta.
+        if level.is_empty() && doc::has_meta(&d.doc.root) {
             pos = pos.max(1);
         }
         let block = new_block(text, &base, plain);
         self.insert_node(level, pos, Node::new(block.to_content()))
     }
 
-    /// `commit_edit` in the header: `key: value`, a setting changed, added, or
+    /// `commit_edit` in the meta: `key: value`, a setting changed, added, or
     /// (with no value) taken away.
     fn edit_setting(&mut self, old_inner: &str, text: &str) -> bool {
         if !self.writable() {
@@ -704,7 +707,7 @@ impl WordProcessor {
         self.set_settings(settings)
     }
 
-    /// Write `settings` into the document's header, undoably.
+    /// Write `settings` into the document's meta, undoably.
     fn set_settings(&mut self, settings: Settings) -> bool {
         let Some(d) = &self.file else {
             return false;
@@ -713,7 +716,7 @@ impl WordProcessor {
             return true;
         }
         self.change_node(&[0], "wordprocessor-op-settings", |node| {
-            *node = settings.to_header();
+            *node = settings.to_meta();
             Ok(())
         })
     }
@@ -1010,7 +1013,7 @@ impl WordProcessor {
             .or_else(|| rows::number_of(elem_key))?;
         d.doc
             .path_of(n)
-            .filter(|p| p.as_slice() != [0] || !doc::has_header(&d.doc.root))
+            .filter(|p| p.as_slice() != [0] || !doc::has_meta(&d.doc.root))
     }
 
     /// Change the block of the paragraph on the row `elem_key`.
@@ -1640,8 +1643,8 @@ pub fn relative(base: &Path, src: &str) -> String {
 }
 
 /// The list rows of the paragraph at `path`, below the document's own row: the
-/// top level has its header node as the first row, and every level below has a
-/// header row first, so an item's row is its position plus one.
+/// top level has its meta node as the first row, and every level below has a
+/// meta row first, so an item's row is its position plus one.
 fn rows_of(path: &[usize]) -> Vec<u32> {
     path.iter()
         .enumerate()
@@ -1906,15 +1909,15 @@ impl Plugin for WordProcessor {
     fn fetch_subtree_parent_key(&mut self) -> Option<String> {
         let (rows, pos) = match (&self.file, self.inner.split_last()) {
             (Some(_), Some((&last, _))) if is_radio(last) => {
-                // The header's rows: the hash, then the radio groups.
+                // The meta's rows: the hash, then the radio groups.
                 let row = 1 + RADIOS.iter().position(|(l, _, _)| *l == last).unwrap_or(0);
-                (self.file_rows(&[HEADER]), row)
+                (self.file_rows(&[META]), row)
             }
             (Some(_), Some((&last, parent))) => {
                 let parent = parent.to_vec();
-                // The first row of a level is its header. At the top the header
+                // The first row of a level is its meta. At the top the meta
                 // is node 0, below it comes before the level's items.
-                let row = if last == HEADER {
+                let row = if last == META {
                     0
                 } else if parent.is_empty() {
                     last
@@ -2106,7 +2109,7 @@ impl Plugin for WordProcessor {
         Ok(None)
     }
 
-    /// The page size, orientation and font radios in the header.
+    /// The page size, orientation and font radios in the meta.
     fn on_radio_change(&mut self, group: &str, value: &str) {
         if !self.in_radios() {
             return;

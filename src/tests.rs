@@ -1,4 +1,4 @@
-//! The plugin as the app drives it: rows, paths, edits, the header's settings,
+//! The plugin as the app drives it: rows, paths, edits, the meta's settings,
 //! commands, Ctrl+: in a field, undo, the page and saving as, on documents in a
 //! temporary folder. Laid out in the app's font only, so nothing depends on the
 //! fonts installed.
@@ -95,14 +95,14 @@ fn tree_of(w: &WordProcessor) -> Node {
     w.file.as_ref().expect("a document").doc.root.clone()
 }
 
-/// A document `a.ff`: the header, a title, a numbered list of two items, and a
-/// paragraph. In pre-order: header 0 and its 7 settings 1 to 7, the title 8,
+/// A document `a.ff`: the meta, a title, a numbered list of two items, and a
+/// paragraph. In pre-order: meta 0 and its 7 settings 1 to 7, the title 8,
 /// Steps 9, its items 10 and 11, Last 12.
 fn sample() -> Node {
     Node::branch(
         "",
         vec![
-            Settings::default().to_header(),
+            Settings::default().to_meta(),
             Node::new(r#"<p class="title">Notes</p>"#),
             Node::branch(
                 r#"<p class="numbers">Steps</p>"#,
@@ -154,11 +154,11 @@ fn a_folder_lists_its_folders_and_documents_only() {
 }
 
 #[test]
-fn a_new_document_has_a_header_and_a_paragraph_to_type_into() {
+fn a_new_document_has_a_meta_and_a_paragraph_to_type_into() {
     let (dir, mut w) = setup();
     assert!(w.commit_edit("", "letter"));
     let made = ff::decode(&std::fs::read(dir.path().join("letter.ff")).unwrap()).unwrap();
-    assert!(doc::has_header(&made));
+    assert!(doc::has_meta(&made));
     assert_eq!(made.children[1].content, "<p></p>");
     assert!(w.commit_edit("", "drafts:"));
     assert!(dir.path().join("drafts").is_dir());
@@ -178,14 +178,14 @@ fn a_file_goes_to_the_trash_and_comes_back_with_undo() {
 // ---- Rows ----------------------------------------------------------------------------------
 
 #[test]
-fn a_document_shows_its_header_then_its_paragraphs_in_their_blocks() {
+fn a_document_shows_its_meta_then_its_paragraphs_in_their_blocks() {
     let (_dir, mut w) = in_document();
     let all = w.fetch();
     let sheet = key_of(all.last().unwrap());
     // Last, so taking it out moves no row: the app's cursor counts without it.
     assert!(sheet.starts_with("<style>"), "the style sheet comes last");
     assert!(sheet.contains("p.title"));
-    assert_eq!(shown(&mut w), ["header", "Notes", "Steps", "Last"]);
+    assert_eq!(shown(&mut w), ["meta", "Notes", "Steps", "Last"]);
     let r = rows(&mut w);
     assert_eq!(r[1], r#"<p class="title"><input><src=8>Notes</input></p>"#);
     assert!(
@@ -200,14 +200,14 @@ fn list_items_are_a_level_of_their_own_with_their_markers() {
     let (_dir, mut w) = in_document();
     right(&mut w, "Steps");
     assert_eq!(w.current_path().rsplit(['/', '\\']).next(), Some("@2"));
-    assert_eq!(shown(&mut w), ["header", "1. Open it", "2. Read it"]);
+    assert_eq!(shown(&mut w), ["meta", "1. Open it", "2. Read it"]);
     assert_eq!(rows(&mut w)[1], "<p>1. <input><src=10>Open it</input></p>");
-    right(&mut w, "header");
+    right(&mut w, "meta");
     assert!(shown(&mut w)[0].starts_with("sha256: "));
     assert_eq!(
         rows(&mut w).len(),
         1,
-        "below the top a header is only its hash"
+        "below the top a meta is only its hash"
     );
 }
 
@@ -225,14 +225,14 @@ fn a_restored_tab_walks_back_to_where_it_was() {
 }
 
 #[test]
-fn a_restored_tab_finds_the_header_and_a_list_inside_a_list() {
+fn a_restored_tab_finds_the_meta_and_a_list_inside_a_list() {
     let (dir, _) = setup();
     let mut nested = sample();
     nested.children[2].children[1]
         .children
         .push(Node::new("<p>Twice</p>"));
     std::fs::write(dir.path().join("a.ff"), ff::encode(&nested).unwrap()).unwrap();
-    for walk in [&["header"][..], &["Steps", "2. Read it"][..]] {
+    for walk in [&["meta"][..], &["Steps", "2. Read it"][..]] {
         let mut w = open_at(dir.path());
         right(&mut w, "a.ff");
         for step in walk {
@@ -280,15 +280,15 @@ fn typing_keeps_the_formatting_round_it() {
 }
 
 #[test]
-fn a_new_paragraph_goes_where_ctrl_a_says_and_never_above_the_header() {
+fn a_new_paragraph_goes_where_ctrl_a_says_and_never_above_the_meta() {
     let (_dir, mut w) = in_document();
     // Ctrl+A on Last (node 12): `<srcins=13>`.
     assert!(w.commit_edit("<srcins=13>", "After"));
     assert_eq!(tree(&w).children[4].content, "<p>After</p>");
-    // Ctrl+I on the first paragraph would be before the header: it goes after it.
+    // Ctrl+I on the first paragraph would be before the meta: it goes after it.
     assert!(w.commit_edit("<srcins=0>", "Top"));
     let t = tree(&w);
-    assert!(doc::has_header(&t));
+    assert!(doc::has_meta(&t));
     assert_eq!(t.children[1].content, "<p>Top</p>");
     // Undo takes it out again.
     let op = w.take_timeline_entries().pop().unwrap();
@@ -364,12 +364,12 @@ fn pictures_in_text_are_shown_absolute_and_kept_relative() {
     assert_eq!(relative(base, &elsewhere), elsewhere);
 }
 
-// ---- The header ------------------------------------------------------------------------------
+// ---- The meta ------------------------------------------------------------------------------
 
 #[test]
-fn the_header_holds_the_hash_and_the_settings() {
+fn the_meta_holds_the_hash_and_the_settings() {
     let (_dir, mut w) = in_document();
-    right(&mut w, "header");
+    right(&mut w, "meta");
     assert!(w.in_settings());
     let r = rows(&mut w);
     assert!(tags::strip_display(&r[0]).starts_with("sha256: "));
@@ -417,7 +417,7 @@ fn the_header_holds_the_hash_and_the_settings() {
 #[test]
 fn a_setting_is_edited_as_a_name_and_a_value_and_undone() {
     let (_dir, mut w) = in_document();
-    right(&mut w, "header");
+    right(&mut w, "meta");
     assert!(w.commit_edit("margin: 25mm", "margin: 20mm"));
     assert_eq!(doc::settings(&tree(&w)).margin_mm, 20.0);
     // A value that does not read changes nothing and says why.
@@ -441,7 +441,7 @@ fn a_setting_is_edited_as_a_name_and_a_value_and_undone() {
 #[test]
 fn the_page_size_and_orientation_are_radios() {
     let (_dir, mut w) = in_document();
-    right(&mut w, "header");
+    right(&mut w, "meta");
     w.on_radio_change("page size", "Letter");
     w.on_radio_change("orientation", "landscape");
     let s = doc::settings(&tree(&w));
@@ -452,7 +452,7 @@ fn the_page_size_and_orientation_are_radios() {
 #[test]
 fn a_radio_group_is_a_level_of_its_choices() {
     let (_dir, mut w) = in_document();
-    right(&mut w, "header");
+    right(&mut w, "meta");
     // Right on the group, as the app pushes it.
     w.push_path("<radio>page size");
     assert!(w.current_path().ends_with("@size"));
@@ -479,7 +479,7 @@ fn a_radio_group_is_a_level_of_its_choices() {
 fn a_font_is_picked_from_the_computers_fonts() {
     let (_dir, mut w) = in_document();
     w.families = Some(vec!["DejaVu Serif".into(), "Liberation Sans".into()]);
-    right(&mut w, "header");
+    right(&mut w, "meta");
     right(&mut w, "font");
     assert_eq!(
         shown(&mut w),
@@ -505,7 +505,7 @@ fn a_font_is_picked_from_the_computers_fonts() {
         w.fetch_subtree_parent_key().as_deref(),
         Some("<radio>heading font")
     );
-    // Nothing to do with Ctrl+: in the header.
+    // Nothing to do with Ctrl+: in the meta.
     w.pop_path();
     assert!(w.field_actions(&field("margin: 2", 9, None, "")).is_empty());
 }
@@ -756,7 +756,7 @@ fn a_pdf_is_listed_and_read() {
     right(&mut w, "a.pdf");
     assert_eq!(
         shown(&mut w),
-        ["header", "Notes", "Steps", "Last"],
+        ["meta", "Notes", "Steps", "Last"],
         "{:?}",
         w.poll().error
     );
@@ -821,7 +821,7 @@ fn a_scanned_pdf_shows_its_pages() {
     let root = Node::branch(
         "",
         vec![
-            Settings::default().to_header(),
+            Settings::default().to_meta(),
             Node::new(Block::picture_of("cat.png", "").to_content()),
         ],
     );
@@ -846,7 +846,7 @@ fn a_scanned_pdf_shows_its_pages() {
 #[test]
 fn d_on_a_pdf_shows_its_own_pages() {
     let (dir, mut w) = setup();
-    let mut children = vec![Settings::default().to_header()];
+    let mut children = vec![Settings::default().to_meta()];
     children.extend((1..=90).map(|n| Node::new(format!("<p>Paragraph {n}.</p>"))));
     let root = Node::branch("", children);
     let mut fonts = FontSet::app_only();
@@ -888,7 +888,7 @@ fn d_on_a_pdf_shows_its_own_pages() {
 #[test]
 fn a_long_pdf_draws_the_pages_near() {
     let (dir, mut w) = setup();
-    let mut children = vec![Settings::default().to_header()];
+    let mut children = vec![Settings::default().to_meta()];
     children.extend((1..=1500).map(|n| Node::new(format!("<p>Paragraph {n}.</p>"))));
     let root = Node::branch("", children);
     let mut fonts = FontSet::app_only();
@@ -973,17 +973,17 @@ fn d_shows_the_page_and_escape_goes_back_to_its_first_paragraph() {
     assert_eq!(
         w.poll().navigation_request,
         Some(NavigationRequest::SelectPath(vec![1, 1])),
-        "the first paragraph, Notes, under the header"
+        "the first paragraph, Notes, under the meta"
     );
     w.leave_dashboard();
     assert!(w.page.is_none());
 }
 
 #[test]
-fn escape_leaves_a_page_opened_from_the_header() {
+fn escape_leaves_a_page_opened_from_the_meta() {
     let (_dir, mut w) = in_document();
-    right(&mut w, "header");
-    // On the header's third row.
+    right(&mut w, "meta");
+    // On the meta's third row.
     w.set_dashboard_entry(&[1, 0, 2]);
     w.enter_dashboard();
     w.canvas_spec().unwrap();
@@ -1004,11 +1004,7 @@ fn rows_and_paragraphs_map_both_ways() {
         let rows: Vec<usize> = rows_of(&path).iter().map(|&r| r as usize).collect();
         assert_eq!(paragraph_of_rows(&rows), path);
     }
-    assert_eq!(
-        paragraph_of_rows(&[0, 3]),
-        Vec::<usize>::new(),
-        "the header"
-    );
+    assert_eq!(paragraph_of_rows(&[0, 3]), Vec::<usize>::new(), "the meta");
 }
 
 // ---- Strings ------------------------------------------------------------------------------
@@ -1166,7 +1162,7 @@ fn table_document() -> (tempfile::TempDir, WordProcessor) {
     let root = Node::branch(
         "",
         vec![
-            Settings::default().to_header(),
+            Settings::default().to_meta(),
             Node::branch(
                 r#"<div class="page-footer"></div>"#,
                 vec![Node::new("<p>page {page}</p>")],
@@ -1197,7 +1193,7 @@ fn a_table_row_shows_its_cells_and_reads_them_apart() {
     assert_eq!(
         read,
         [
-            "header",
+            "meta",
             "page footer: page {page}",
             "one two Steps 4. go",
             "one two Steps 4. go",

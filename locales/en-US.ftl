@@ -10,7 +10,7 @@ wordprocessor-setting-path = word processor path
 
 # The first row of a document, and of every level in it, as in the text editor.
 # It must match no paragraph's text.
-wordprocessor-header = header
+wordprocessor-meta = meta
 # What is at the top and at the bottom of the pages.
 wordprocessor-page-header = page header
 wordprocessor-page-footer = page footer
@@ -18,7 +18,7 @@ wordprocessor-first-page-header = header of the first page
 wordprocessor-first-page-footer = footer of the first page
 wordprocessor-sha256 = sha256: { $hash }
 
-# The header's settings.
+# The meta's settings.
 wordprocessor-setting-size = page size
 wordprocessor-setting-orientation = orientation
 wordprocessor-orientation-portrait = portrait
@@ -116,8 +116,8 @@ wordprocessor-op-format = format the text
 
 # The tutorial's paragraphs about this program, under its programs section:
 # <name>-tutorial, then <name>-tutorial-2 and so on, read until one is missing.
-wordprocessor-tutorial = Word processor, from the Store: it walks your folders the way the spreadsheet does, from the word processor path setting (your home folder at first), and lists folders and documents only. Ctrl+A or Ctrl+I and a name: a new document, name.ff. A name ending in a colon makes a folder. i renames, and Ctrl+D moves a file to the trash. Right opens a document: first its header, then a row for each paragraph, shown in its style.
+wordprocessor-tutorial = Word processor, from the Store: it walks your folders the way the spreadsheet does, from the word processor path setting (your home folder at first), and lists folders and documents only. Ctrl+A or Ctrl+I and a name: a new document, name.ff. A name ending in a colon makes a folder. i renames, and Ctrl+D moves a file to the trash. Right opens a document: a row for each paragraph, shown in its style.
 wordprocessor-tutorial-2 = i edits a paragraph as plain text, and Enter keeps it. Ctrl+A writes a new paragraph after the one you are on, Ctrl+I one before it, and Ctrl+D deletes it. To format text, highlight it in Insert mode with Shift and the arrows, then Ctrl+: lists what to do with it: bold, italic, underline, highlight, red, blue or green, remove formatting, and link when the text is a web or e-mail address. It is done at once, and the paragraph shows it when you leave Insert mode. With nothing highlighted, Ctrl+: lists the pictures in the document's folder, to put one in after the paragraph.
 wordprocessor-tutorial-3 = The command list, opened with :, styles the paragraph you stand on: a title, headings, small text, a quote, and its alignment. Bulleted list and numbered list give it items, which are its children: Right goes to them, and Ctrl+A adds the next. A picture paragraph has sizes, from small to as wide as the text. New page before this starts a new page. Ctrl+Z undoes each of these.
-wordprocessor-tutorial-4 = The header, the first row, holds the settings of the whole document. The page size, such as A4 or Letter, the orientation, the font and the heading font are radio groups: Right enters one, and Enter picks a choice. The fonts are those on this computer. The margin, the font size and the line height are rows you edit with i, as a name, a colon and a value. A font that is not installed is replaced by one of the same widths, and the header says so.
+wordprocessor-tutorial-4 = Press m to show the meta of a document, its first row. It holds the settings of the whole document. The page size, such as A4 or Letter, the orientation, the font and the heading font are radio groups: Right enters one, and Enter picks a choice. The fonts are those on this computer. The margin, the font size and the line height are rows you edit with i, as a name, a colon and a value. A font that is not installed is replaced by one of the same widths, and the meta says so.
 wordprocessor-tutorial-5 = d shows the page as it will print, on the paragraph you stand on. Up and Down, or Page Up and Page Down, turn the pages. Escape goes back to the list, on the first paragraph of that page. Save as PDF and save as HTML write the document beside it. Word, OpenOffice and PDF files open too, read-only, and save as .ff writes a copy that you can edit, its pictures in a folder beside it. A table is there row by row, with its cells side by side: Right goes into a row, where each cell is a row of its own. What stands at the top and bottom of every page is a row too, before the text.

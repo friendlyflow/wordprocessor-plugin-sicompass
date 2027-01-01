@@ -14,24 +14,26 @@ which it reads and writes, and Word (`.docx`), OpenOffice (`.odt`) and PDF
 (`.pdf`) files, which it only reads.
 
 - **Make a document.** In a folder, Ctrl+A or Ctrl+I and a name make `name.ff`,
-  with a header and one empty paragraph. A name ending in `:` makes a folder.
+  with a meta and one empty paragraph. A name ending in `:` makes a folder.
 - **Rename and delete.** `i` renames a file or folder, and Ctrl+D moves it to
   the trash. Ctrl+Z brings it back.
 
-Right opens a document. The first row is its header, then comes a row for each
-paragraph, shown in its style: a title is large, a heading bold, a quote in
+Right opens a document. There is a row for each paragraph,
+shown in its style: a title is large, a heading bold, a quote in
 italics. A list's items are the paragraph's children, so Right goes into them.
 
 ```
 letter.ff
-  header               the settings of the whole document, and its hash
+  meta                 the settings of the whole document, and its hash
   Notes                a title
   Steps                a numbered list
-    header
+    meta
     1. Open it         its items, its children
     2. Read it
   Last                 a paragraph
 ```
+
+The `meta` rows are hidden until you press `m`, and `m` hides them again.
 
 - **Write.** `i` edits a paragraph and Enter keeps it. Every edit is saved at
   once. Ctrl+A and Ctrl+I write a new paragraph after or before the one you are
@@ -57,9 +59,10 @@ letter.ff
   beside the document. The PDF is laid out exactly as the page, its fonts
   subset and embedded.
 
-## The header
+## The meta
 
-The header holds the settings of the whole document, each a row of the form
+The first row of a document is its meta, which `m` shows and hides. It holds the
+settings of the whole document, each a row of the form
 `name: value`. The names stay in English, as in the file.
 
 | Setting | Means | New documents |
@@ -80,7 +83,7 @@ kept as it is.
 
 A document read from Word or OpenOffice can have more of them, which are then
 rows to edit too. In a document of your own, the text editor can add them, as
-lines under `header`:
+lines under `meta`:
 
 | Setting | Means |
 |---|---|
@@ -93,7 +96,7 @@ lines under `header`:
 The fonts are the computer's own, found by family name on Linux, macOS and
 Windows. A document made on another computer may name a font that is not
 installed. Then a font made to the same widths stands in, so the lines break
-where they did, and the header says which one:
+where they did, and the meta says which one:
 
 | Asked for | Stands in |
 |---|---|
@@ -109,11 +112,11 @@ Sicompass draws its lists in.
 ## The `.ff` file
 
 A document is a `.ff` tree, the format the text editor also edits
-(`sicompass_sdk::ff`). The root's first node is `header`, whose children are the
+(`sicompass_sdk::ff`). The root's first node is `meta`, whose children are the
 settings. Every other node is a paragraph, its content one HTML block:
 
 ```
-header
+meta
   size: A4
   font: Liberation Serif
 <p class="title">Notes</p>
